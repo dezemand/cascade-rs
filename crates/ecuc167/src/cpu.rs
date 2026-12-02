@@ -144,6 +144,12 @@ pub struct Cpu {
     acc_t: [u64; 11],
     // ADC
     pub adc: [u16; 16],
+    /// The knock processor's last received byte (its next answer).
+    pub knock_echo: u8,
+    /// Conversions done per channel.
+    pub adc_conversions: [u64; 16],
+    /// Channels that read as noise: (level, spread, generator state).
+    pub adc_noise: [Option<(u16, u16, u64)>; 16],
     adc_busy_until: Option<u64>,
     adc_ch: u8,
     // ASC0
@@ -202,6 +208,11 @@ pub struct Wheel {
     pub cam: Option<Cam>,
     /// Position over two turns (0..2 * teeth).
     pos720: u32,
+    /// Slow-down per quarter of the 720° cycle (one cylinder's power stroke
+    /// each, 0 = none): a misfiring cylinder gives no push, so the crank
+    /// decelerates through its stroke. Tooth time grows linearly to
+    /// `1 + slow[k]` across quarter k.
+    pub slow: [f64; 4],
 }
 
 /// A cam level over a 720° cycle, in crank tooth positions (0..2 * teeth,
@@ -262,13 +273,19 @@ impl Wheel {
             edges: 0,
             cam: None,
             pos720: 0,
+            slow: [0.0; 4],
         }
     }
 
     /// Half a tooth pitch in CPU cycles at the current speed.
     fn half_pitch(&self, fcpu: u64) -> Option<u64> {
-        (self.rpm > 0.0)
-            .then(|| (fcpu as f64 * 60.0 / (self.rpm * self.teeth as f64) / 2.0).max(1.0) as u64)
+        let quarter = (self.teeth / 2).max(1);
+        let k = (self.pos720 / quarter) as usize % 4;
+        let x = (self.pos720 % quarter) as f64 / quarter as f64;
+        let f = 1.0 + self.slow[k] * x;
+        (self.rpm > 0.0).then(|| {
+            (f * fcpu as f64 * 60.0 / (self.rpm * self.teeth as f64) / 2.0).max(1.0) as u64
+        })
     }
 }
 
@@ -301,6 +318,9 @@ impl Cpu {
             events: Vec::new(),
             acc_t: [0; 11],
             adc: [0x200; 16],
+            knock_echo: 0,
+            adc_conversions: [0; 16],
+            adc_noise: [None; 16],
             adc_busy_until: None,
             adc_ch: 0,
             line: Default::default(),
@@ -493,7 +513,18 @@ impl Cpu {
                 if let Some(t) = &mut self.ssc_trace {
                     t.push((self.cycles, p6, con, v));
                 }
-                self.ssc_done = Some((self.cycles + 200, 0xFF));
+                // the knock processor on P6.7 (HIP9011/TPIC8101-style
+                // commands: prescaler, channel, band, integrator, gain)
+                // answers each transfer with the byte it received before
+                // [assumed; the ECU checks the echo sum]; nothing else
+                // answers (0xFF)
+                let reply = if p6 & 0x80 == 0 {
+                    self.knock_echo = v as u8;
+                    v as u8
+                } else {
+                    0xFF
+                };
+                self.ssc_done = Some((self.cycles + 200, reply));
             }
             _ => {}
         }
@@ -1409,7 +1440,18 @@ impl Cpu {
         {
             let con = self.peek16(ADCON);
             let ch = self.adc_ch;
-            let val = self.adc[ch as usize] & 0x3FF;
+            self.adc_conversions[ch as usize & 15] += 1;
+            let val = match &mut self.adc_noise[ch as usize & 15] {
+                // a noisy input: level ± spread, a fresh sample per conversion
+                Some((level, spread, seed)) => {
+                    *seed ^= *seed << 13;
+                    *seed ^= *seed >> 7;
+                    *seed ^= *seed << 17;
+                    let r = (*seed % 2001) as i32 - 1000;
+                    (*level as i32 + r * *spread as i32 / 1000).clamp(0, 0x3FF) as u16
+                }
+                None => self.adc[ch as usize] & 0x3FF,
+            };
             self.put16(ADDAT, ((ch as u16) << 12) | val);
             self.set_ir(ADCIC);
             let mode = (con >> 4) & 3;
@@ -1701,7 +1743,20 @@ impl Cpu {
                 CC2_IC[ch as usize]
             };
             self.set_ir(ic);
+            self.compare_pin(unit, ch, f & 7);
         }
+    }
+
+    /// The output action of a compare match: mode 1 (5) toggles the
+    /// channel's pin, mode 3 (7) sets it. CAPCOM1 pins only (CCxIO = P2.x);
+    /// the latch changes, so the pin follows where DP2 makes it an output.
+    fn compare_pin(&mut self, unit: usize, ch: u32, mode: u16) {
+        if unit != 0 || !matches!(mode, 5 | 7) {
+            return;
+        }
+        let v = self.peek16(P2);
+        let bit = 1u16 << ch;
+        self.put16(P2, if mode == 5 { v ^ bit } else { v | bit });
     }
 
     fn capcom_inc(&mut self, unit: usize, t: usize, inc: u64) {
@@ -1742,6 +1797,7 @@ impl Cpu {
                     CC2_IC[ch as usize]
                 };
                 self.set_ir(ic);
+                self.compare_pin(unit, ch, f & 7);
                 if self.log_compares {
                     self.events.push(Event::Compare {
                         at: self.cycles,

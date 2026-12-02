@@ -162,6 +162,54 @@ and a fuel cut stalls it. The physics is invented and calibrated to that
 dump [assumed]; other dumps use an open-loop model (engine speed follows the
 starter and throttle). `ecusim set model open` forces open loop.
 
+**Driving.** The closed-loop engine drives the car through a five-speed
+gearbox with an automatic clutch (`ecusim set gear 1`, `throttle 40`,
+`brake 30`; the panel has a gear lever). Engine and car are one inertia
+when the clutch is in, the clutch slips while pulling away and opens near
+stall, and rolling, air and brake drag slow the car. The car's speed is the
+road speed the ECU, the ABS models and the CAN bus see. Gear ratios, mass
+and drag are plausible figures, not measured [assumed].
+
+**Misfires.** `fault.misfire_1` to `misfire_4` stop a cylinder firing: it
+gives no torque, and the crank slows through its power stroke, the signal
+the ECU's own misfire monitor looks for. The GK 2.0 2003 dump stores P0301
+to P0304 for the right cylinder (its quarters of the cycle in firing order
+1-3-4-2, found by slowing each in turn), with the engine between about
+1,100 and 2,800 rpm off idle: drive in third at 50 km/h and the code is
+there within a minute; at idle it is not detected.
+
+**Knock.** The ECU reads its knock sensor through a knock processor (a
+HIP9011-style chip on the SSC bus, set up for each cylinder [assumed part]) whose integrator
+output it samples on ADC channel 15 once per combustion, gated by a CAPCOM
+compare pin. The simulator feeds that channel engine noise that grows with
+rpm. `fault.knock_sensor_open` cuts it and the ECU stores P0325, but only with
+the engine above roughly 2,600 to 2,950 rpm, whatever the load: the GK 2.0
+2003 dump stores nothing at full load at 2,600 rpm, and stores it within
+seconds when revved past 3,000 rpm in neutral. `fault.bad_fuel` makes some combustions knock under load: the ECU's
+knock control then retards the ignition, for example from 22° to 13.5° BTDC
+at 2,500 rpm in a full-throttle pull. The car is a little slower, and no
+code is stored [real-car behaviour assumed]. `advance` in the status line is the ECU's
+spark advance. The noise levels are guesses [assumed]; the window the ECU
+checks is from the dump.
+
+**Idle and overrun.** After a start the GK 2.0 2003 dump holds its idle
+air open until the engine speed sags once; the simulated engine's torque
+wanders by a few percent from one combustion to the next, as a real one's
+does, so the idle comes down to its 830 rpm target about 6 s after a hot
+start (with a perfectly steady engine it stayed at 1,200 rpm and stored
+P0507). Lift off above about 2,400 rpm and the ECU cuts the fuel: the
+injectors stop (it keeps their timer channels running without switching the
+pins), the front O2 reads plain air, and fuel returns below about 1,500
+rpm. `idle_air` in the status line is the ECU's idle air and target speed.
+A long full-throttle pull right after power-up stores P0121: the ECU
+expects less air at full throttle than the engine draws until it has
+learned otherwise, and the emulated ECU starts without the learned values a
+car keeps in battery-backed memory. In one session the first two hard pulls
+fail the check and the third passes (the code drops to history), as after a
+battery disconnect on a car. `ECUSIM_TRACE_REPORTS=1 ecusim serve ...`
+prints every monitor verdict the ECU reports (path, code, pass or failure
+kind), which is how this was found.
+
 **The dumps.** All from the OpenGK collection, immobiliser disabled:
 
 | Dump | Family | Notes |
@@ -199,6 +247,55 @@ through key cycles; a battery disconnect wipes them, as the ECU is modelled
 as powered from the battery (its own non-volatile store is not emulated).
 The panel shows what the ECU holds, read from its memory: stored codes and
 its own readings.
+
+**In 3D.** `ecusim web --models DIR` serves a three.js page
+(http://127.0.0.1:8088/) that shows the running car with 3D scans of GK
+parts from the OpenGK collection (s3.srdmotors.com/brownie, GPL-3.0):
+the engine and gearbox, the exhaust manifold, the body around the front
+wheel arch, headlight, mirror, hood, rear wing. It drives the car (ignition,
+start, gears, throttle, brake), shows the ECU's codes and the check-engine
+lamp, shakes the model with the engine (harder on a misfire), plays an
+engine sound made from the simulator's state ("Engine sound": one exhaust
+pulse per combustion in firing order 1-3-4-2, a missing beat for a
+misfiring cylinder, a metallic ping on knocking combustions, the starter's
+whine), and has clickable fault markers: on the engine scan, one per cylinder (misfire),
+on the manifold the front O2 sensor. "Place hotspots" puts more markers on
+any model; the layout is saved as `scene.json` beside the models
+(`crates/ecusim/web/scene.example.json` is the one made here; the cylinder
+markers sit on the four intake ports and are approximate). The scans stay
+outside the repository: convert them with `tools/obj2glb.py IN.obj OUT.glb`
+(`--grid 5` decimates the 13-million-triangle engine scan to 0.7 million).
+
+**Dyno.** `ecusim set rpm N` puts the closed-loop engine on a dyno: it is
+held at that speed (and motored through a fuel cut) while the ECU runs its
+own code against it. `tools/dyno_sweep.py` steps through engine speeds and
+throttle openings and tabulates what the ECU commands: spark advance,
+injection time, mixture, with the manifold pressure the model makes. The
+`torque` it reports is the model's, scaled for how fast the engine revs,
+not a measured torque curve [assumed]. Loading the engine at 0 km/h makes
+the ECU store P0501 (vehicle speed), as on a real engine dyno. The tables
+come from the dump: keep them out of the repository.
+
+**EVAP.** The simulated fuel tank and canister follow the ECU's purge
+valve and canister vent, so its own leak test runs: at idle with the car
+stopped it vents for a baseline, seals the system, checks the shut purge
+valve holds (P0441), pulls a vacuum (P0455, P0457), watches it decay
+(P0442, P0456) and vents again. `fault.evap_leak_large` (fuel cap off)
+stores P0455 and `fault.evap_leak_small` (a cracked hose) P0442. `evap` in
+the status line is the test phase, purge duty, vent state and tank
+pressure. Flow and leak rates are fitted to the dump's checks, not measured
+[assumed].
+
+**Readiness.** `kdiag readiness` reads the OBD monitors and the
+check-engine lamp. After clearing codes, `scenarios/drive-cycle-readiness.txt`
+completes six of the ECU's seven monitors (misfire, fuel system, catalyst,
+components, EVAP, O2 heater) and ends without codes; the O2 sensor monitor
+stays incomplete. The coolant reading moves a few degrees with the
+thermostat while the engine runs hot: with a perfectly steady reading the
+ECU's warm-up check stored P0116. While such a sensor code is present
+the ECU can suspend other monitors, misfire detection included, as it would
+on a car. Give the ECU a few seconds after power-up before cranking: it
+does not fuel while it initialises.
 
 **Scenarios and time.** `ecusim set time 4` runs the simulator four times
 faster while no tester is connected. `ecusim set snapshot NAME` /

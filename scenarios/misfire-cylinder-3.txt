@@ -1,0 +1,18 @@
+# Cylinder 3 stops firing (a cracked plug lead) while driving at about
+# 50 km/h in third: the engine loses a quarter of its push and the ECU's own
+# misfire monitor stores P0303 within a minute (GK 2.0 2003 dump; its monitor
+# runs from about 1,100 to 2,800 rpm, not at idle).
+0    coolant 88
+0    ignition on
+2    starter on
+3    starter off
+10   gear 1
+10   throttle 30
+13   gear 2
+17   gear 3
+18   throttle 18
+25   fault.misfire_3 on
+95   throttle 0
+96   brake 40
+106  gear n
+106  brake 0

@@ -8,6 +8,7 @@
 //! ecusim play SCENARIO                      run a scenario file (below)
 //! ecusim can [-n N] [ID HEX]                show the engine CAN bus (and
 //!                                           send one frame first)
+//! ecusim web --models DIR [--listen ADDR]   3D view in the browser
 //! ```
 //!
 //! Controls: ignition on|off, starter on|off, throttle 0-100 (%), coolant and
@@ -49,6 +50,12 @@ fn main() -> ExitCode {
         Cmd::Status { follow } => status(&socket, follow),
         Cmd::Can { limit, send } => can(&socket, limit, &send),
         Cmd::Play { file } => play(&socket, &file),
+        Cmd::Web { listen, models } => {
+            if !listen.starts_with("127.") && !listen.starts_with("localhost") {
+                eprintln!("ecusim: the 3D view listens on {listen}, not only this machine");
+            }
+            ecusim::web::serve(&socket, &listen, &models).map_err(|e| format!("{listen}: {e}"))
+        }
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

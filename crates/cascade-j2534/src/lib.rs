@@ -7,6 +7,9 @@
 //!   (for example the Chipsoft's) and calls it. Vendor DLLs are usually
 //!   32-bit, so build for `i686-pc-windows-msvc` to load them.
 //! - [`drivers`] (Windows only): installed drivers from the registry.
+//! - `chipsoft::ChipsoftPassThru` (feature `chipsoft`, any OS): a CHIPSOFT
+//!   J2534 adapter driven directly over its USB serial port by the
+//!   `chipsoft-j2534` crate, no vendor DLL.
 //!
 //! In J2534 the adapter does the fast init (`FAST_INIT`), framing,
 //! checksums and inter-byte timing; messages carry the ISO 14230 header and
@@ -19,6 +22,9 @@ use std::time::Duration;
 
 #[cfg(windows)]
 pub mod dll;
+
+#[cfg(feature = "chipsoft")]
+pub mod chipsoft;
 
 /// Protocol IDs (J2534-1).
 pub mod protocol {

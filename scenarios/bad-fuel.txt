@@ -1,0 +1,23 @@
+# A tank of low-octane fuel (GK 2.0 2003 dump): pull hard in third and watch
+# `advance` in the status line. The ECU's knock control hears the knock on
+# its sensor and retards the ignition by several degrees; no code is stored.
+# Then the knock sensor's wire breaks. The dump checks the circuit only with
+# the engine above roughly 2,600-2,950 rpm (any load): a pull in second
+# stores P0325 within seconds.
+0    coolant 88
+0    ignition on
+2    starter on
+3    starter off
+5    fault.bad_fuel on
+10   gear 1
+10   throttle 80
+13   gear 2
+17   gear 3
+27   throttle 20
+30   fault.knock_sensor_open on
+33   gear 2
+33   throttle 50
+45   throttle 0
+46   brake 40
+56   gear n
+56   brake 0

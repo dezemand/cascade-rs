@@ -33,6 +33,7 @@ pub mod proto;
 pub mod server;
 pub mod settings;
 pub mod vehicle;
+pub mod web;
 
 /// Default socket path.
 pub fn default_socket() -> std::path::PathBuf {

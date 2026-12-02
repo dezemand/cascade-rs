@@ -23,10 +23,18 @@ pub struct Controls {
     pub intake_c: f64,
     /// Battery at rest, engine off.
     pub battery_v: f64,
+    /// Road speed for the open-loop model; the closed-loop engine drives the
+    /// car through its gearbox instead (see [`Plant::road_kmh`]).
     pub vehicle_kmh: f64,
+    /// Gear: 0 neutral, 1-5 (manual gearbox; the clutch is automatic).
+    pub gear: u8,
+    /// Brake pedal, 0-100 %.
+    pub brake: f64,
     /// Idle speed the model settles at.
     pub idle_rpm: f64,
-    /// Fixed engine speed, overriding the model (0 = model).
+    /// Fixed engine speed, overriding the model (0 = model). With the
+    /// closed-loop engine this is a dyno: the engine is held at this speed
+    /// and [`Plant::dyno_nm`] is the torque the brake absorbs.
     pub rpm_override: f64,
     /// The ECU's battery supply (KL30). Off wipes its memory, fault codes
     /// included; the ignition only switches the engine and the K-line.
@@ -106,10 +114,25 @@ pub enum Fault {
     CanEspSilent,
     /// No other node on the engine CAN bus (nothing acknowledges).
     CanBusDead,
+    /// A cylinder that does not fire (coil or plug lead): no push during
+    /// its power stroke, so the crank slows there.
+    Misfire1,
+    Misfire2,
+    Misfire3,
+    Misfire4,
+    /// The knock sensor's wire is broken: no engine noise reaches the ECU.
+    KnockSensorOpen,
+    /// Low-octane fuel: the engine knocks under load and the ECU's knock
+    /// control retards the ignition.
+    BadFuel,
+    /// The fuel cap is off: the EVAP system cannot hold a vacuum.
+    EvapLeakLarge,
+    /// A cracked EVAP hose: the vacuum decays too fast.
+    EvapLeakSmall,
 }
 
 impl Fault {
-    pub const ALL: [Fault; 22] = [
+    pub const ALL: [Fault; 30] = [
         Fault::MapShort,
         Fault::MapOpen,
         Fault::CoolantShort,
@@ -132,7 +155,26 @@ impl Fault {
         Fault::CanGearboxSilent,
         Fault::CanEspSilent,
         Fault::CanBusDead,
+        Fault::Misfire1,
+        Fault::Misfire2,
+        Fault::Misfire3,
+        Fault::Misfire4,
+        Fault::KnockSensorOpen,
+        Fault::BadFuel,
+        Fault::EvapLeakLarge,
+        Fault::EvapLeakSmall,
     ];
+
+    /// The cylinder that misfires (1-4), for misfire faults.
+    pub fn misfire_cylinder(self) -> Option<usize> {
+        match self {
+            Fault::Misfire1 => Some(1),
+            Fault::Misfire2 => Some(2),
+            Fault::Misfire3 => Some(3),
+            Fault::Misfire4 => Some(4),
+            _ => None,
+        }
+    }
 
     /// Name used on the socket (`SET fault.NAME on`).
     pub fn name(self) -> &'static str {
@@ -159,6 +201,14 @@ impl Fault {
             Fault::SrsPassengerAirbag => "srs_passenger_airbag",
             Fault::OilTempShort => "oil_temp_short",
             Fault::OilTempOpen => "oil_temp_open",
+            Fault::Misfire1 => "misfire_1",
+            Fault::Misfire2 => "misfire_2",
+            Fault::Misfire3 => "misfire_3",
+            Fault::Misfire4 => "misfire_4",
+            Fault::KnockSensorOpen => "knock_sensor_open",
+            Fault::BadFuel => "bad_fuel",
+            Fault::EvapLeakLarge => "evap_leak_large",
+            Fault::EvapLeakSmall => "evap_leak_small",
         }
     }
 
@@ -191,6 +241,14 @@ impl Fault {
             Fault::SrsPassengerAirbag => "Airbag: passenger bag resistance high",
             Fault::OilTempShort => "Oil temp sensor shorted (SIMK43)",
             Fault::OilTempOpen => "Oil temp sensor open circuit (SIMK43)",
+            Fault::Misfire1 => "Cylinder 1 misfires (coil or plug lead)",
+            Fault::Misfire2 => "Cylinder 2 misfires (coil or plug lead)",
+            Fault::Misfire3 => "Cylinder 3 misfires (coil or plug lead)",
+            Fault::Misfire4 => "Cylinder 4 misfires (coil or plug lead)",
+            Fault::KnockSensorOpen => "Knock sensor open circuit",
+            Fault::BadFuel => "Low-octane fuel: knocks under load",
+            Fault::EvapLeakLarge => "Fuel cap off (EVAP large leak)",
+            Fault::EvapLeakSmall => "Cracked EVAP hose (small leak)",
         }
     }
 
@@ -220,6 +278,14 @@ impl Fault {
             Fault::SrsPassengerAirbag => "B1352",
             Fault::OilTempShort => "P0197",
             Fault::OilTempOpen => "P0198",
+            Fault::Misfire1 => "P0301",
+            Fault::Misfire2 => "P0302",
+            Fault::Misfire3 => "P0303",
+            Fault::Misfire4 => "P0304",
+            Fault::KnockSensorOpen => "P0325",
+            Fault::BadFuel => "– (retards timing)",
+            Fault::EvapLeakLarge => "P0455",
+            Fault::EvapLeakSmall => "P0442",
         }
     }
 
@@ -241,6 +307,14 @@ impl Fault {
             Fault::BatteryLow => (4, 0),
             Fault::WheelSpeedCircuit => (12, 0x3FF),
             Fault::CamMissing
+            | Fault::Misfire1
+            | Fault::Misfire2
+            | Fault::Misfire3
+            | Fault::Misfire4
+            | Fault::KnockSensorOpen
+            | Fault::BadFuel
+            | Fault::EvapLeakLarge
+            | Fault::EvapLeakSmall
             | Fault::CanGearboxSilent
             | Fault::CanEspSilent
             | Fault::CanBusDead
@@ -262,6 +336,8 @@ impl Default for Controls {
             intake_c: 20.0,
             battery_v: 12.6,
             vehicle_kmh: 0.0,
+            gear: 0,
+            brake: 0.0,
             idle_rpm: 800.0,
             rpm_override: 0.0,
             battery_connected: true,
@@ -299,6 +375,17 @@ impl Controls {
             "intake" => self.intake_c = num(-15.0, 135.0)?,
             "battery" => self.battery_v = num(0.0, 24.0)?,
             "speed" => self.vehicle_kmh = num(0.0, 250.0)?,
+            "gear" => {
+                self.gear = match value {
+                    "n" | "N" | "neutral" => 0,
+                    v => v
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|g| *g <= 5)
+                        .ok_or_else(|| format!("gear: n or 1-5, got {v:?}"))?,
+                }
+            }
+            "brake" => self.brake = num(0.0, 100.0)?,
             "idle" => self.idle_rpm = num(500.0, 2000.0)?,
             "rpm" => self.rpm_override = num(0.0, 7000.0)?,
             "battery_connected" => self.battery_connected = on()?,
@@ -360,8 +447,39 @@ pub struct Plant {
     pub map_kpa: f64,
     pub lambda: f64,
     o2_mv: f64,
+    o2_rear_mv: f64,
     cut_until: f64,
+    /// Car speed, m/s (closed-loop engine with gearbox).
+    pub v: f64,
+    /// The clutch is locked (engine and wheels turn together).
+    pub clutch_locked: bool,
+    /// Combustion-to-combustion variation: a slowly wandering torque
+    /// factor (-1..1) and its random source.
+    rough: f64,
+    seed: u64,
+    /// Engine torque at the crank net of friction, last step, in the
+    /// model's units x 40 (tuned for how fast the engine revs, not a
+    /// measured torque curve; friction is high) [assumed].
+    pub dyno_nm: f64,
+    /// EVAP system (fuel tank and canister) pressure against the
+    /// atmosphere, kPa (negative: vacuum), and the ECU's commands that move
+    /// it: purge valve duty (0-1) and whether the system is sealed (its
+    /// leak test closes the canister vent).
+    pub evap_kpa: f64,
+    pub evap_purge: f64,
+    pub evap_sealed: bool,
 }
+
+/// Drivetrain [assumed: plausible GK 2.0 manual figures]: gear ratios,
+/// final drive, wheel radius (205/55 R16), mass with driver.
+pub const GEARS: [f64; 5] = [3.62, 1.95, 1.37, 1.03, 0.84];
+pub const FINAL_DRIVE: f64 = 4.06;
+pub const WHEEL_R: f64 = 0.316;
+pub const MASS_KG: f64 = 1_350.0;
+/// Engine torque per unit of the model's net torque, and the engine's
+/// inertia that makes one unit 600 rpm/s when free.
+const NM_PER_UNIT: f64 = 40.0;
+const ENGINE_J: f64 = NM_PER_UNIT / (600.0 * std::f64::consts::TAU / 60.0);
 
 /// Sensor values the ECU sees, as engineering values and ADC counts.
 #[derive(Clone, Debug, PartialEq)]
@@ -386,7 +504,16 @@ impl Default for Plant {
             map_kpa: 101.0,
             lambda: 1.0,
             o2_mv: 450.0,
+            o2_rear_mv: 450.0,
             cut_until: 0.0,
+            v: 0.0,
+            clutch_locked: false,
+            rough: 0.0,
+            seed: 0x9e37_79b9_7f4a_7c15,
+            dyno_nm: 0.0,
+            evap_kpa: 0.0,
+            evap_purge: 0.0,
+            evap_sealed: false,
         }
     }
 }
@@ -470,8 +597,26 @@ impl Plant {
         };
         let eff_mix = (1.0 - ((self.lambda - 1.0) / 0.6).powi(2)).clamp(0.0, 1.0);
         let eff_spark = (1.0 - ((o.advance_deg - 14.0) / 45.0).powi(2)).clamp(0.3, 1.0);
+        // misfiring cylinders give no torque
+        let dead = c
+            .faults
+            .iter()
+            .filter(|f| f.misfire_cylinder().is_some())
+            .count();
+        let firing = (4 - dead.min(4)) as f64 / 4.0;
+        // no two combustions are alike: the torque wanders by a few percent,
+        // so idle speed is never perfectly flat (the GK ECU's after-start
+        // idle waits for the speed to sag before it closes its idle loop)
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        let r = (self.seed % 2001) as f64 / 1000.0 - 1.0;
+        // Ornstein-Uhlenbeck: unit variance, correlated over ~0.4 s
+        let tau = 0.4;
+        self.rough += -self.rough * (dt / tau).min(1.0) + r * 3f64.sqrt() * (2.0 * dt / tau).sqrt();
+        self.rough = self.rough.clamp(-3.0, 3.0);
         let torque = if burning && self.rpm > 80.0 {
-            1.4 * self.map_kpa / 32.0 * eff_mix * eff_spark
+            1.4 * self.map_kpa / 32.0 * eff_mix * eff_spark * firing * (1.0 + 0.03 * self.rough)
         } else {
             0.0
         };
@@ -481,12 +626,24 @@ impl Plant {
         } else {
             0.0
         };
-        self.rpm += 600.0 * (torque - friction) * dt;
+        self.dyno_nm = (torque - friction) * NM_PER_UNIT;
+        self.step_evap(c, dt);
+        if c.rpm_override > 0.0 && (burning || self.rpm > 400.0) && c.ignition {
+            // on the dyno: it holds the speed (and motors the engine through
+            // a fuel cut), the car stays put
+            self.rpm = c.rpm_override;
+            self.v = 0.0;
+            self.clutch_locked = false;
+        } else {
+            self.drive(c, dt, self.dyno_nm);
+        }
         if c.ignition && c.starter && self.rpm < CRANK_RPM {
             self.rpm += (CRANK_RPM - self.rpm) * (dt / 0.2).min(1.0);
         }
         self.rpm = self.rpm.max(0.0);
-        self.engine = if burning && self.rpm > 400.0 {
+        // pushed by the wheels on overrun (fuel cut) it still counts as running
+        let turning = burning || (self.clutch_locked && self.rpm > 700.0 && c.ignition);
+        self.engine = if turning && self.rpm > 400.0 {
             Engine::Running
         } else if c.ignition && c.starter {
             Engine::Cranking
@@ -494,7 +651,13 @@ impl Plant {
             Engine::Off
         };
         // front O2: rich above 1 V-ish, lean below, a little lag
-        let o2 = if !burning {
+        // front O2: rich ~800 mV, lean ~100 mV; turned without fuel (overrun
+        // fuel cut) it sees plain air and reads ~40 mV; stopped and cooling
+        // it drifts to the ECU's bias of ~450 mV
+        let pumping = !burning && self.rpm > 300.0;
+        let o2 = if pumping {
+            40.0
+        } else if !burning {
             450.0
         } else if self.lambda < 1.0 {
             800.0
@@ -502,6 +665,125 @@ impl Plant {
             100.0
         };
         self.o2_mv += (o2 - self.o2_mv) * (dt / 0.06).min(1.0);
+        // rear O2 behind a working catalyst: the converter's oxygen storage
+        // evens out the switching (steady ~650 mV), but a fuel cut empties
+        // it within a few seconds and the rear sensor goes lean too
+        let rear = if pumping {
+            40.0
+        } else if burning {
+            if self.lambda < 1.0 { 700.0 } else { 600.0 }
+        } else {
+            450.0
+        };
+        self.o2_rear_mv += (rear - self.o2_rear_mv) * (dt / 1.5).min(1.0);
+    }
+
+    /// Engine and car through the gearbox for `dt` s; `engine_nm` is the
+    /// engine's net torque (combustion minus friction).
+    fn drive(&mut self, c: &Controls, dt: f64, engine_nm: f64) {
+        let w_e = self.rpm * std::f64::consts::TAU / 60.0;
+        // resistance at the wheels: rolling, air, brakes
+        let rolling = if self.v > 0.0 {
+            0.012 * MASS_KG * 9.81
+        } else {
+            0.0
+        };
+        let air = 0.5 * 1.2 * 0.62 * self.v * self.v;
+        let brake = if self.v > 0.0 {
+            c.brake / 100.0 * 0.9 * MASS_KG * 9.81
+        } else {
+            0.0
+        };
+        let road = rolling + air + brake;
+        if c.gear == 0 || self.v < 0.0 {
+            self.clutch_locked = false;
+            self.rpm += engine_nm / ENGINE_J * dt * 60.0 / std::f64::consts::TAU;
+            self.v = (self.v - road / MASS_KG * dt).max(0.0);
+            return;
+        }
+        let g = GEARS[c.gear as usize - 1] * FINAL_DRIVE;
+        let w_w = self.v / WHEEL_R * g; // engine speed the wheels ask for
+        let rpm_w = w_w * 60.0 / std::f64::consts::TAU;
+        if self.clutch_locked && rpm_w < 700.0 {
+            self.clutch_locked = false; // the automatic clutch opens near stall
+        }
+        if self.clutch_locked {
+            // engine and car as one inertia
+            let j = ENGINE_J + MASS_KG * (WHEEL_R / g).powi(2);
+            let w = w_e.max(w_w) + (engine_nm - road * WHEEL_R / g) / j * dt;
+            self.rpm = (w * 60.0 / std::f64::consts::TAU).max(0.0);
+            self.v = (w / g * WHEEL_R).max(0.0);
+            return;
+        }
+        // slipping clutch: pulling away it engages with the accelerator,
+        // above 700 rpm at the wheels fully
+        let engage = if rpm_w < 700.0 {
+            (c.throttle / 15.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let tc = engage * ((w_e - w_w) * 20.0).clamp(-300.0, 300.0);
+        self.rpm += (engine_nm - tc) / ENGINE_J * dt * 60.0 / std::f64::consts::TAU;
+        self.v = (self.v + (tc * g / WHEEL_R - road) / MASS_KG * dt).max(0.0);
+        let rpm_w = self.v / WHEEL_R * g * 60.0 / std::f64::consts::TAU;
+        if engage >= 1.0 && rpm_w >= 700.0 && (self.rpm - rpm_w).abs() < 40.0 {
+            self.clutch_locked = true;
+            self.rpm = rpm_w;
+        }
+    }
+
+    /// Road speed, km/h: from the car in closed loop, the control otherwise.
+    pub fn road_kmh(&self, c: &Controls) -> f64 {
+        if self.closed_loop {
+            self.v * 3.6
+        } else {
+            c.vehicle_kmh
+        }
+    }
+
+    /// The EVAP system (tank and canister): the purge valve draws it
+    /// towards manifold pressure, levelling off as the canister and lines
+    /// limit the flow; with the canister vent open it is back at the
+    /// atmosphere within a second; sealed, it holds apart from a slow leak
+    /// (or a fast one with a leak fault) and fuel vapour building pressure.
+    /// Rates are plausible and fitted to the GK 2.0 2003 dump's leak test
+    /// (its pull-down rate check), not measured [assumed].
+    fn step_evap(&mut self, c: &Controls, dt: f64) {
+        const FLOW: f64 = 0.007; // kPa/s per kPa of manifold vacuum, valve open
+        const LIMIT_KPA: f64 = 2.5;
+        let manifold_vac = (101.0 - self.map_kpa).max(0.0);
+        // a solenoid valve: below ~6 % duty it does not open
+        let open = ((self.evap_purge - 0.06) / 0.94).max(0.0);
+        let room = (1.0 + self.evap_kpa / LIMIT_KPA).max(0.0);
+        let mut dp = -open * FLOW * manifold_vac * room;
+        if self.evap_sealed {
+            let leak_tau = if c.faults.contains(&Fault::EvapLeakLarge) {
+                2.0
+            } else if c.faults.contains(&Fault::EvapLeakSmall) {
+                25.0
+            } else {
+                2000.0
+            };
+            dp += -self.evap_kpa / leak_tau + 0.001;
+        } else {
+            dp += -self.evap_kpa / 0.5;
+        }
+        self.evap_kpa = (self.evap_kpa + dp * dt).clamp(-6.0, 2.0);
+    }
+
+    /// The coolant sensor's temperature: the set value, plus the thermostat
+    /// cycling a hot running engine shows (it opens and closes, a few
+    /// degrees either way over about a minute). The GK ECU checks the
+    /// coolant moves once the engine has made enough heat (P0116 with a
+    /// perfectly steady reading).
+    pub fn coolant_reading(&self, c: &Controls) -> f64 {
+        let hot = self.engine == Engine::Running && c.coolant_c >= 75.0;
+        let ripple = if hot {
+            2.5 * (self.t * std::f64::consts::TAU / 60.0).sin()
+        } else {
+            0.0
+        };
+        c.coolant_c + ripple
     }
 
     /// Sensor values for the controls and the current state.
@@ -538,7 +820,13 @@ impl Plant {
         } else {
             450.0
         };
-        let o2_rear_mv = if running && warm { 650.0 } else { 450.0 };
+        let o2_rear_mv = if self.closed_loop {
+            self.o2_rear_mv
+        } else if running && warm {
+            650.0
+        } else {
+            450.0
+        };
         let throttle_deg = c.throttle / 100.0 * 82.0;
         // SIMK43: a MAF sensor instead of MAP (about 1 V standing, rising
         // with load [assumed curve]), oil temperature like the coolant
@@ -559,11 +847,13 @@ impl Plant {
             (3, adc_o2(o2_rear_mv)),
             (4, adc_battery(battery_v)),
             (10, adc_throttle(throttle_deg)),
-            (11, adc_ntc(c.coolant_c)),
+            (11, adc_ntc(self.coolant_reading(c))),
             (14, adc_ntc(c.intake_c)),
-            // EVAP pressure and the wheel-speed signal line: mid-scale is
-            // within range for the ECU (nothing else known about them)
-            (8, 0x200),
+            // EVAP pressure: mid-scale at atmospheric, 100 counts per kPa
+            // [assumed: the ECU's test reads it within about +-2.5 kPa];
+            // the wheel-speed signal line: mid-scale is within
+            // range for the ECU (nothing else known about it)
+            (8, clamp10(512.0 + self.evap_kpa * 100.0)),
             (12, 0x200),
         ];
         let mut adc: Vec<(usize, u16)> = first.into_iter().chain(adc).collect();
@@ -643,6 +933,30 @@ pub fn adc_ntc(c: f64) -> u16 {
     NTC[14].0
 }
 
+/// The knock processor's integrator output the ECU samples once per
+/// combustion on ADC channel 15: (level, spread) in counts. Engine noise
+/// grows with speed; the ECU checks it stays within its window and is not
+/// constant (a broken sensor wire sets P0325). With bad fuel under load some
+/// combustions knock (`burst`, drawn by the caller): a spike well above the
+/// background, which the ECU's knock control answers by retarding the
+/// ignition [levels assumed; the window, 5-231 after the ECU's scaling, is
+/// from the dump].
+pub fn knock_noise(c: &Controls, p: &Plant, burst: bool) -> Option<(u16, u16)> {
+    if p.rpm < 300.0 || c.faults.contains(&Fault::KnockSensorOpen) {
+        return None;
+    }
+    let level = 0x80 as f64 + p.rpm / 6500.0 * 0x100 as f64;
+    if burst && knocking(c, p) {
+        return Some(((level * 4.0).min(1000.0) as u16, 0x40));
+    }
+    Some((level as u16, (level / 2.0) as u16))
+}
+
+/// Bad fuel knocks at high load.
+pub fn knocking(c: &Controls, p: &Plant) -> bool {
+    c.faults.contains(&Fault::BadFuel) && p.map_kpa > 55.0 && p.rpm > 1200.0
+}
+
 /// Air per cycle at constant manifold pressure, relative to 800 rpm: the
 /// ECU's own fuel per cycle at 32.7 kPa across engine speed (GK 2.0 2003
 /// dump, warm, trims at zero), so that its steady-state mixture is
@@ -678,6 +992,25 @@ fn plant_rpm_volts(rpm: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knock_noise_follows_the_engine_and_the_faults() {
+        let mut c = Controls::default();
+        let mut p = Plant::default();
+        assert_eq!(knock_noise(&c, &p, false), None, "engine stopped");
+        p.rpm = 2500.0;
+        p.map_kpa = 90.0;
+        let (quiet, spread) = knock_noise(&c, &p, true).unwrap();
+        assert!(spread > 0, "noise, not a constant");
+        c.faults.insert(Fault::BadFuel);
+        let (knock, _) = knock_noise(&c, &p, true).unwrap();
+        assert!(knock > 3 * quiet, "a knock burst");
+        assert_eq!(knock_noise(&c, &p, false).unwrap().0, quiet);
+        p.map_kpa = 40.0;
+        assert_eq!(knock_noise(&c, &p, true).unwrap().0, quiet, "light load");
+        c.faults.insert(Fault::KnockSensorOpen);
+        assert_eq!(knock_noise(&c, &p, true), None);
+    }
 
     #[test]
     fn curves_hit_the_measured_points() {
@@ -770,6 +1103,99 @@ mod tests {
     }
 
     #[test]
+    fn the_dyno_holds_the_speed_even_through_a_fuel_cut() {
+        let (mut p, mut isc) = (Plant::default(), 27.0);
+        let mut c = Controls {
+            ignition: true,
+            starter: true,
+            ..Default::default()
+        };
+        let dt = 0.002;
+        for i in 0..5_000 {
+            if i == 1000 {
+                c.starter = false;
+            }
+            let o = ecu(&p, &mut isc);
+            p.step_closed(&c, dt, &o, true);
+        }
+        c.rpm_override = 3000.0;
+        c.throttle = 60.0;
+        for _ in 0..2_000 {
+            let o = ecu(&p, &mut isc);
+            p.step_closed(&c, dt, &o, true);
+        }
+        assert_eq!((p.rpm, p.v), (3000.0, 0.0));
+        assert!(p.dyno_nm > 0.0, "it pulls: {}", p.dyno_nm);
+        // fuel cut: the dyno motors it
+        for _ in 0..500 {
+            let o = ecu(&p, &mut isc);
+            p.step_closed(&c, dt, &o, false);
+        }
+        assert_eq!(p.rpm, 3000.0);
+        assert!(p.dyno_nm < 0.0, "motored: {}", p.dyno_nm);
+    }
+
+    #[test]
+    fn evap_holds_a_vacuum_unless_it_leaks() {
+        let run = |faults: &[Fault]| {
+            let mut p = Plant {
+                map_kpa: 30.0,
+                evap_sealed: true,
+                ..Default::default()
+            };
+            let mut c = Controls::default();
+            c.faults.extend(faults.iter().copied());
+            p.evap_purge = 0.3; // pull down
+            for _ in 0..3000 {
+                p.step_evap(&c, 0.002);
+            }
+            let pulled = p.evap_kpa;
+            p.evap_purge = 0.02; // shut (below the valve's dead band)
+            for _ in 0..5000 {
+                p.step_evap(&c, 0.002);
+            }
+            (pulled, p.evap_kpa)
+        };
+        let (pulled, held) = run(&[]);
+        assert!(pulled < -0.6, "pulls a vacuum: {pulled}");
+        assert!(held < pulled * 0.9, "holds it: {held}");
+        let (_, small) = run(&[Fault::EvapLeakSmall]);
+        assert!(small > held + 0.1, "small leak decays: {small}");
+        let (pulled_large, _) = run(&[Fault::EvapLeakLarge]);
+        assert!(pulled_large > -0.3, "cap off: no vacuum: {pulled_large}");
+        // vented: back to the atmosphere
+        let mut p = Plant {
+            evap_kpa: -2.0,
+            ..Default::default()
+        };
+        for _ in 0..2000 {
+            p.step_evap(&Controls::default(), 0.002);
+        }
+        assert!(p.evap_kpa.abs() < 0.05);
+    }
+
+    #[test]
+    fn hot_coolant_moves_with_the_thermostat() {
+        let mut p = Plant::default();
+        let c = Controls {
+            coolant_c: 90.0,
+            ..Default::default()
+        };
+        assert_eq!(p.coolant_reading(&c), 90.0, "engine off: as set");
+        p.engine = Engine::Running;
+        let seen: Vec<f64> = (0..60)
+            .map(|s| {
+                p.t = s as f64;
+                p.coolant_reading(&c)
+            })
+            .collect();
+        let (lo, hi) = seen
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(hi - lo > 4.0 && hi - lo < 6.0, "{lo}..{hi}");
+    }
+
+    #[test]
     fn closed_loop_starts_idles_and_stops() {
         let (mut p, mut isc) = (Plant::default(), 27.0);
         let mut c = Controls {
@@ -798,6 +1224,49 @@ mod tests {
             p.step_closed(&c, dt, &o, false);
         }
         assert_eq!((p.engine, p.rpm), (Engine::Off, 0.0));
+    }
+
+    #[test]
+    fn drives_through_the_gears_and_brakes_to_a_stop() {
+        let (mut p, mut isc) = (Plant::default(), 27.0);
+        let mut c = Controls {
+            ignition: true,
+            starter: true,
+            ..Default::default()
+        };
+        let dt = 0.002;
+        let run = |p: &mut Plant, c: &Controls, secs: f64, isc: &mut f64| {
+            for _ in 0..(secs / dt) as usize {
+                let o = ecu(p, isc);
+                p.step_closed(c, dt, &o, true);
+            }
+        };
+        run(&mut p, &c, 2.0, &mut isc);
+        c.starter = false;
+        run(&mut p, &c, 10.0, &mut isc);
+        assert_eq!(p.engine, Engine::Running);
+        // pull away in first, then up to third
+        c.gear = 1;
+        c.throttle = 40.0;
+        run(&mut p, &c, 4.0, &mut isc);
+        assert!(p.road_kmh(&c) > 10.0, "moving: {}", p.road_kmh(&c));
+        assert!(p.clutch_locked, "clutch engaged");
+        c.gear = 2;
+        run(&mut p, &c, 4.0, &mut isc);
+        c.gear = 3;
+        run(&mut p, &c, 4.0, &mut isc);
+        let v = p.road_kmh(&c);
+        assert!(v > 40.0, "third gear speed: {v}");
+        // engine speed matches the wheels in gear
+        let expect = p.v / WHEEL_R * GEARS[2] * FINAL_DRIVE * 60.0 / std::f64::consts::TAU;
+        assert!((p.rpm - expect).abs() < 5.0);
+        // brake to a stop: the clutch opens, the engine keeps idling
+        c.throttle = 0.0;
+        c.brake = 60.0;
+        run(&mut p, &c, 10.0, &mut isc);
+        assert_eq!(p.road_kmh(&c), 0.0);
+        assert_eq!(p.engine, Engine::Running);
+        assert!(!p.clutch_locked);
     }
 
     #[test]

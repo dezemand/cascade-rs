@@ -52,6 +52,18 @@ pub enum Cmd {
         #[arg(value_name = "SCENARIO")]
         file: String,
     },
+    /// A 3D view of the car in the browser (three.js), for a running server
+    ///
+    /// Models are GLB files (from OpenGK scans via tools/obj2glb.py) in
+    /// --models; they stay outside the repository.
+    Web {
+        /// Where to listen (this machine only by default)
+        #[arg(long, default_value = "127.0.0.1:8088")]
+        listen: String,
+        /// Folder with the .glb models (and scene.json, the hotspot layout)
+        #[arg(long, value_name = "DIR")]
+        models: PathBuf,
+    },
     /// Show the engine CAN bus, candump style (and send one frame first)
     Can {
         /// Stop after N frames

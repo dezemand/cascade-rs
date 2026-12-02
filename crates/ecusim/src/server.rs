@@ -77,6 +77,11 @@ fn wheels() -> Vec<Wheel> {
     vec![crank, vss_cc30, vss_cc13]
 }
 
+/// How much a misfiring cylinder's quarter of the cycle slows the crank
+/// (tooth time grows to 1 + this across the quarter). The ECU detects 10 %
+/// and more, not 4 %.
+const MISFIRE_SLOWDOWN: f64 = 0.12;
+
 /// Road-speed pulses per second per km/h, emulator-derived from each dump's
 /// speed byte: GK-20 on CC30 about 6.96, the non-immobiliser dump on CC13
 /// 6.37 (linear from 8 to 251 km/h).
@@ -154,6 +159,11 @@ impl Client {
         t
     }
 }
+
+/// `ECUSIM_TRACE_REPORTS=1`: print each fault-monitor result the ECU
+/// reports (debugging aid, to the server's stderr).
+static TRACE_REPORTS: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("ECUSIM_TRACE_REPORTS").is_some());
 
 #[derive(Clone)]
 struct Ecu {
@@ -260,6 +270,9 @@ impl Ecu {
             if let Err(e) = self.cpu.step() {
                 self.stopped = Some(e.to_string());
             }
+            if *TRACE_REPORTS && self.cpu.pc() == ecu_view::REPORT_ROUTINE {
+                ecu_view::trace_report(&self.cpu, fcpu());
+            }
             let fast = self.cpu.bit_cycles() < fcpu() / 5_000; // above 5 kbaud: K-line speed
             for ev in self.cpu.events.drain(..) {
                 match ev {
@@ -269,8 +282,15 @@ impl Ecu {
                     Event::Compare {
                         unit: 0, ch: 12, ..
                     } => self.spark += 1,
+                    // an injector pulse: a match that switches the pin
+                    // (compare modes 1 and 3). The ECU keeps its
+                    // interrupt-only matches (mode 2) running in overrun
+                    // fuel cut, with the pulses off.
                     Event::Compare {
-                        unit: 0, ch: 0..=3, ..
+                        unit: 0,
+                        ch: 0..=3,
+                        mode: 5 | 7,
+                        ..
                     } => {
                         self.inj += 1;
                         self.inj_at = virt;
@@ -550,7 +570,9 @@ impl Server {
             (false, true) => self.ecu = None,
             _ => {}
         }
-        let eff = self.effective_controls();
+        let mut eff = self.effective_controls();
+        // the closed-loop engine drives the car: its speed is the road speed
+        eff.vehicle_kmh = self.plant.road_kmh(&self.controls);
         let s = self.plant.sensors(&eff);
         let Some(e) = &mut self.ecu else {
             return;
@@ -559,6 +581,31 @@ impl Server {
             e.cpu.adc[ch] = v;
         }
         e.cpu.wheels[0].rpm = self.plant.rpm;
+        // a misfiring cylinder slows the crank through its power stroke:
+        // quarter of the 720° cycle per cylinder, firing order 1-3-4-2
+        // (found by slowing each quarter in turn: the ECU named P0303,
+        // P0304, P0302, P0301) [emulator-derived]
+        let mut slow = [0.0; 4];
+        for f in &eff.faults {
+            if let Some(cyl) = f.misfire_cylinder() {
+                slow[[3, 2, 0, 1][cyl - 1]] = MISFIRE_SLOWDOWN;
+            }
+        }
+        e.cpu.wheels[0].slow = slow;
+        if let Some((purge, sealed, _)) = ecu_view::evap(&e.cpu) {
+            self.plant.evap_purge = purge;
+            self.plant.evap_sealed = sealed;
+        }
+        // knock sensor: engine noise on ADC 15, sampled once per combustion
+        let seed = e.cpu.adc_noise[15].map_or(0x2545_f491_4f6c_dd1d, |n| n.2);
+        let burst = (seed >> 40) % 4 == 0; // about one tick in four knocks
+        e.cpu.adc_noise[15] = match crate::plant::knock_noise(&eff, &self.plant, burst) {
+            Some((level, spread)) => Some((level, spread, seed)),
+            None => {
+                e.cpu.adc[15] = 0;
+                None
+            }
+        };
         let cam_lost = eff.faults.contains(&Fault::CamMissing);
         if cam_lost != e.cpu.wheels[0].cam.is_none() {
             e.cpu.wheels[0].cam = if cam_lost {
@@ -568,7 +615,7 @@ impl Server {
             };
         }
         let input = speed_input(&e.cpu);
-        let kmh = self.controls.vehicle_kmh;
+        let kmh = eff.vehicle_kmh;
         e.cpu.wheels[1].rpm = if input == Some("cc30") {
             kmh * VSS_HZ_PER_KMH_CC30 * 60.0
         } else {
@@ -648,6 +695,9 @@ impl Server {
         let c = &self.controls;
         let s = self.plant.sensors(c);
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
+        // what the ECU commands (mapped dump only)
+        let outputs = self.ecu.as_ref().and_then(|e| ecu_view::outputs(&e.cpu));
+        let out = |f: fn(&ecu_view::Outputs) -> String| outputs.as_ref().map_or("-".into(), f);
         let mut kv: Vec<(String, String)> = vec![
             ("ignition".into(), on(c.ignition)),
             ("abs_dtcs".into(), vehicle::codes_text(&self.mods[0])),
@@ -727,6 +777,30 @@ impl Server {
                 format!("{:.2}", self.plant.lambda.min(9.9)),
             ),
             ("rpm".into(), format!("{:.0}", self.plant.rpm)),
+            ("advance".into(), out(|o| format!("{:.1}", o.advance_deg))),
+            ("inj_ms".into(), out(|o| format!("{:.2}", o.injection_ms))),
+            ("torque".into(), format!("{:.0}", self.plant.dyno_nm)),
+            (
+                "evap".into(),
+                format!(
+                    "{}/{:.0}%/{}/{:.2}kPa",
+                    self.ecu
+                        .as_ref()
+                        .and_then(|e| ecu_view::evap(&e.cpu))
+                        .map_or(0, |v| v.2),
+                    self.plant.evap_purge * 100.0,
+                    if self.plant.evap_sealed {
+                        "sealed"
+                    } else {
+                        "vented"
+                    },
+                    self.plant.evap_kpa
+                ),
+            ),
+            (
+                "idle_air".into(),
+                out(|o| format!("{:.1}/{:.0}", o.idle_air_pct, o.target_idle)),
+            ),
             ("throttle".into(), format!("{:.0}", c.throttle)),
             ("coolant".into(), format!("{:.1}", c.coolant_c)),
             ("intake".into(), format!("{:.1}", c.intake_c)),
@@ -734,7 +808,25 @@ impl Server {
             ("battery".into(), format!("{:.2}", s.battery_v)),
             ("map".into(), format!("{:.0}", s.map_kpa)),
             ("o2_front".into(), format!("{:.0}", s.o2_front_mv)),
-            ("speed".into(), format!("{:.0}", c.vehicle_kmh)),
+            ("speed".into(), format!("{:.0}", self.plant.road_kmh(c))),
+            (
+                "gear".into(),
+                if c.gear == 0 {
+                    "n".into()
+                } else {
+                    c.gear.to_string()
+                },
+            ),
+            ("brake".into(), format!("{:.0}", c.brake)),
+            (
+                "clutch".into(),
+                if self.plant.clutch_locked {
+                    "locked"
+                } else {
+                    "slipping"
+                }
+                .into(),
+            ),
             ("idle".into(), format!("{:.0}", c.idle_rpm)),
             (
                 "adc".into(),

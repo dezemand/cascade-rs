@@ -849,6 +849,7 @@ version = "0.1.0"
 name = "cascade-j2534"
 version = "0.1.0"
 dependencies = [
+ "chipsoft-j2534",
  "libloading 0.9.1",
 ]
 
@@ -927,6 +928,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "chipsoft-j2534"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9574fbc8f00a8fff91e0ed3ad96115ed08273acbefef289a53d608bb54c4a4b"
+dependencies = [
+ "serialport",
 ]
 
 [[package]]

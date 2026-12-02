@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GK 2.0 · 3D</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f4f5; --panel: #ffffff; --line: #d4d4d8;
+          --text: #18181b; --dim: #71717a; --warn: #dc2626; --ok: #16a34a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #18181b; --panel: #232326; --line: #3f3f46; --text: #f4f4f5; --dim: #a1a1aa; }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  #app { display: flex; height: 100vh; overflow: hidden; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  #view canvas { display: block; }
+  #hud { position: absolute; left: 12px; top: 10px; pointer-events: none; color: var(--dim); }
+  #mil { position: absolute; right: 12px; top: 10px; padding: 4px 8px; border-radius: 4px;
+         background: #b45309; color: #fff; display: none; }
+  #tip { position: absolute; padding: 3px 7px; border-radius: 4px; background: #000c;
+         color: #fff; pointer-events: none; display: none; white-space: nowrap; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+             color: var(--dim); pointer-events: none; }
+  aside { width: 300px; flex: none; height: 100vh; overflow-y: auto; background: var(--panel);
+          border-left: 1px solid var(--line); padding: 12px 14px; box-sizing: border-box; }
+  h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--dim);
+       margin: 16px 0 6px; letter-spacing: .03em; }
+  h2:first-child { margin-top: 0; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+  .kv span:nth-child(odd) { color: var(--dim); }
+  .big { font-size: 26px; font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: 4px 10px; border-radius: 5px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--text); cursor: pointer; }
+  button.on { border-color: var(--text); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=range] { width: 100%; }
+  select { font: inherit; width: 100%; }
+  label { display: block; color: var(--dim); margin-top: 6px; }
+  .codes div { font-family: ui-monospace, Menlo, monospace; }
+  .present { color: var(--warn); }
+  .muted { color: var(--dim); }
+  .hint { color: var(--dim); font-size: 12px; margin: 4px 0; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="view">
+    <div id="hud"></div>
+    <div id="mil">CHECK ENGINE</div>
+    <div id="loading">Loading…</div>
+    <div id="tip"></div>
+  </div>
+  <aside>
+    <h2>Car</h2>
+    <div class="row"><span class="big" id="rpm">–</span><span class="muted">rpm</span>
+      <span style="flex:1"></span><span id="engine" class="muted">–</span></div>
+    <div class="kv">
+      <span>Road speed</span><span id="speed">–</span>
+      <span>Gear</span><span id="gear">–</span>
+      <span>Mixture λ</span><span id="lambda">–</span>
+      <span>Spark advance</span><span id="advance">–</span>
+      <span>Coolant (ECU)</span><span id="coolant">–</span>
+      <span>Battery</span><span id="battery">–</span>
+    </div>
+    <h2>Controls</h2>
+    <div class="row">
+      <button id="ign">Ignition</button>
+      <button id="start">Start (hold)</button>
+      <button id="stop">Stop</button>
+    </div>
+    <div class="row" id="gears"></div>
+    <label>Throttle <span id="thrv"></span></label>
+    <input id="thr" type="range" min="0" max="100" value="0">
+    <label>Brake <span id="brkv"></span></label>
+    <input id="brk" type="range" min="0" max="100" value="0">
+    <label style="margin-top:8px"><input type="checkbox" id="sound"> Engine sound</label>
+    <h2>Fault codes</h2>
+    <div class="codes" id="codes"><span class="muted">–</span></div>
+    <h2>Model</h2>
+    <select id="model"></select>
+    <div class="row">
+      <label style="margin:0"><input type="checkbox" id="place"> Place hotspots</label>
+    </div>
+    <div id="placer" style="display:none">
+      <p class="hint">Click the model to put the selected fault there.</p>
+      <select id="placefault"></select>
+      <div class="row"><button id="save">Save layout</button><button id="undo">Remove last</button></div>
+    </div>
+    <p class="hint" id="hothint">Click a marker to break or repair that part.</p>
+    <h2>Source</h2>
+    <p class="hint">Scans: OpenGK / SRDMotors, GPL-3.0. Simulator: ecusim.</p>
+  </aside>
+</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const LABELS = {
+  map_short: "MAP sensor: short to ground", map_open: "MAP sensor: open circuit",
+  coolant_short: "Coolant sensor: shorted", coolant_open: "Coolant sensor: open circuit",
+  throttle_short: "Throttle sensor: shorted", throttle_open: "Throttle sensor: open circuit",
+  o2_front_open: "Front O2 sensor: open circuit", o2_rear_open: "Rear O2 sensor: open circuit",
+  evap_short: "EVAP pressure sensor: shorted", evap_open: "EVAP pressure sensor: open",
+  battery_low: "Battery sense line: 0 V", cam_missing: "Cam sensor: no signal",
+  misfire_1: "Cylinder 1: misfire (coil, plug lead)", misfire_2: "Cylinder 2: misfire (coil, plug lead)",
+  misfire_3: "Cylinder 3: misfire (coil, plug lead)", misfire_4: "Cylinder 4: misfire (coil, plug lead)",
+  knock_sensor_open: "Knock sensor: open circuit", bad_fuel: "Fuel tank: low-octane fuel (knocks)",
+  evap_leak_large: "Fuel cap off (EVAP large leak)", evap_leak_small: "EVAP hose cracked (small leak)",
+  oil_temp_short: "Oil temperature sensor: shorted", oil_temp_open: "Oil temperature sensor: open",
+  abs_wheel_sensor_fl: "ABS: front-left wheel sensor", abs_pump_motor: "ABS: pump motor",
+  srs_driver_airbag: "Airbag: driver", srs_passenger_airbag: "Airbag: passenger" };
+const FAULTS = ["map_short","map_open","coolant_short","coolant_open","throttle_short",
+  "throttle_open","o2_front_open","o2_rear_open","evap_short","evap_open","battery_low",
+  "cam_missing","misfire_1","misfire_2","misfire_3","misfire_4","knock_sensor_open","bad_fuel","evap_leak_large","evap_leak_small","oil_temp_short",
+  "oil_temp_open","abs_wheel_sensor_fl","abs_pump_motor","srs_driver_airbag",
+  "srs_passenger_airbag"];
+
+const view = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+scene.background = new THREE.Color(dark ? 0x18181b : 0xe4e4e7);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404048, 1.4));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(2, 4, 3);
+scene.add(sun);
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+// --- simulator ---------------------------------------------------------
+let st = {};
+let hovered = null; // the hotspot under the mouse
+async function poll() {
+  try {
+    const r = await fetch("/status");
+    st = await r.json();
+  } catch { st = {}; }
+  show();
+}
+setInterval(poll, 200);
+async function set(...pairs) {
+  const body = [];
+  for (let i = 0; i < pairs.length; i += 2) body.push(pairs[i] + " " + pairs[i + 1]);
+  const r = await fetch("/set", { method: "POST", body: body.join("\n") });
+  if (!r.ok) console.warn(await r.text());
+  poll();
+}
+const $ = id => document.getElementById(id);
+const faultsOn = () => new Set([...(st.faults || "").split(","), ...(st.intermittent || "").split(",")]
+  .filter(f => f && f !== "none"));
+
+function show() {
+  const up = Object.keys(st).length > 0;
+  $("rpm").textContent = up ? st.rpm : "–";
+  $("engine").textContent = up ? st.engine : "simulator not running";
+  $("speed").textContent = up ? `${st.speed} km/h` : "–";
+  $("gear").textContent = up ? (st.gear || "–").toUpperCase() : "–";
+  $("lambda").textContent = up && st.model === "closed" ? st.lambda : "–";
+  $("advance").textContent = up && st.advance && st.advance !== "-" ? `${st.advance}° BTDC` : "–";
+  $("coolant").textContent = up && st.ecu_coolant ? `${st.ecu_coolant} °C` : "–";
+  $("battery").textContent = up ? `${st.battery} V` : "–";
+  $("ign").classList.toggle("on", st.ignition === "on");
+  $("ign").textContent = st.ignition === "on" ? "Ignition on" : "Ignition off";
+  for (const b of document.querySelectorAll("#gears button"))
+    b.classList.toggle("on", b.dataset.g === st.gear);
+  const codes = (st.dtcs || "").split(",").filter(c => c && !["none", "reading", "unmapped"].includes(c));
+  const mods = ["abs_dtcs", "tcs_dtcs", "srs_dtcs"].flatMap(k => (st[k] || "").split(",")
+    .filter(c => c && c !== "none").map(c => [k.slice(0, 3).toUpperCase(), c]));
+  $("codes").innerHTML = codes.length + mods.length === 0
+    ? `<span class="muted">${up ? "none stored" : "–"}</span>`
+    : codes.map(c => { const [code, s] = c.split(":");
+        const present = (parseInt(s, 16) & 0x40) !== 0;
+        return `<div class="${present ? "present" : ""}">${code} <span class="muted">${present ? "present" : "stored"}</span></div>`; }).join("")
+      + mods.map(([m, c]) => `<div>${c.split(":")[0]} <span class="muted">${m}</span></div>`).join("");
+  $("mil").style.display = codes.some(c => (parseInt(c.split(":")[1], 16) & 0x80) !== 0) ? "block" : "none";
+  $("hud").textContent = up ? `${st.family?.toUpperCase() ?? ""} · ${st.model === "closed" ? "engine on the ECU's fuel and spark" : "open-loop engine"} · time ×${st.time}` : "";
+  for (const h of hotspots) h.mesh.material.color.set(faultsOn().has(h.fault) ? 0xdc2626 : 0x2563eb);
+  tipText();
+}
+
+$("ign").onclick = () => set("ignition", st.ignition === "on" ? "off" : "on");
+$("start").onpointerdown = () => set("starter", "on");
+for (const ev of ["pointerup", "pointerleave"]) $("start").addEventListener(ev, () => set("starter", "off"));
+$("stop").onclick = () => set("engine", "stop");
+for (const g of ["n", "1", "2", "3", "4", "5"]) {
+  const b = document.createElement("button");
+  b.textContent = g.toUpperCase(); b.dataset.g = g;
+  b.onclick = () => set("gear", g);
+  $("gears").appendChild(b);
+}
+for (const [id, name] of [["thr", "throttle"], ["brk", "brake"]]) {
+  const el = $(id);
+  el.oninput = () => { $(id + "v").textContent = el.value + " %"; set(name, el.value); };
+  $(id + "v").textContent = "0 %";
+}
+
+// --- models ------------------------------------------------------------
+const loader = new GLTFLoader();
+let model = null, modelName = "", home = new THREE.Vector3(), radius = 1;
+let layout = {};
+const hotspots = [];
+const hotGroup = new THREE.Group();
+scene.add(hotGroup);
+
+async function loadLayout() {
+  try { layout = await (await fetch("/models/scene.json")).json(); } catch { layout = {}; }
+}
+
+function buildHotspots() {
+  hotGroup.clear();
+  hotspots.length = 0;
+  for (const h of layout[modelName] || []) {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.025, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false, transparent: true, opacity: 0.85 }));
+    mesh.position.fromArray(h.pos);
+    mesh.renderOrder = 10;
+    hotGroup.add(mesh);
+    hotspots.push({ ...h, mesh });
+  }
+  $("hothint").style.display = hotspots.length ? "block" : "none";
+  show();
+}
+
+// Bounds from the 2nd to 98th percentile of the vertices: scans carry
+// stray points far from the part that would spoil the framing.
+function robustBox(obj) {
+  const xs = [[], [], []], v = new THREE.Vector3();
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    const p = o.geometry.attributes.position;
+    const step = Math.max(1, Math.floor(p.count / 20000));
+    for (let i = 0; i < p.count; i += step) {
+      v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld);
+      xs[0].push(v.x); xs[1].push(v.y); xs[2].push(v.z);
+    }
+  });
+  const q = (a, f) => a[Math.floor((a.length - 1) * f)];
+  for (const a of xs) a.sort((x, y) => x - y);
+  return new THREE.Box3(new THREE.Vector3(q(xs[0], .02), q(xs[1], .02), q(xs[2], .02)),
+                        new THREE.Vector3(q(xs[0], .98), q(xs[1], .98), q(xs[2], .98)));
+}
+
+async function loadModel(name) {
+  $("loading").style.display = "flex";
+  $("loading").textContent = `Loading ${name}…`;
+  if (model) scene.remove(model);
+  const gltf = await loader.loadAsync("/models/" + name);
+  model = gltf.scene;
+  modelName = name;
+  // scans are z-up in millimetres-turned-metres; three.js is y-up
+  model.rotation.x = -Math.PI / 2;
+  const holder = new THREE.Group();
+  holder.add(model);
+  holder.updateMatrixWorld(true);
+  const box = robustBox(holder);
+  const c = box.getCenter(new THREE.Vector3());
+  holder.position.sub(c);
+  // the shake moves an outer group, so the centring stays
+  model = new THREE.Group();
+  model.add(holder);
+  scene.add(model);
+  radius = box.getSize(new THREE.Vector3()).length() / 2;
+  home.set(0, 0, 0);
+  camera.position.set(radius * 1.6, radius * 1.0, radius * 1.9);
+  camera.near = radius / 100; camera.far = radius * 50; camera.updateProjectionMatrix();
+  controls.target.copy(home);
+  controls.update();
+  $("loading").style.display = "none";
+  buildHotspots();
+}
+
+const models = await (await fetch("/models")).json();
+for (const m of models) {
+  const o = document.createElement("option");
+  o.value = m; o.textContent = m.replace(/\.glb$/, "");
+  $("model").appendChild(o);
+}
+$("model").onchange = () => loadModel($("model").value);
+for (const f of FAULTS) {
+  const o = document.createElement("option");
+  o.value = f; o.textContent = LABELS[f] || f.replaceAll("_", " ");
+  $("placefault").appendChild(o);
+}
+$("place").onchange = () => { $("placer").style.display = $("place").checked ? "block" : "none"; };
+$("save").onclick = async () => {
+  layout[modelName] = hotspots.map(({ pos, fault }) => ({ pos, fault }));
+  await fetch("/models/scene.json", { method: "PUT", body: JSON.stringify(layout, null, 1) });
+  $("save").textContent = "Saved"; setTimeout(() => $("save").textContent = "Save layout", 1200);
+};
+$("undo").onclick = () => {
+  layout[modelName] = (layout[modelName] || []).slice(0, -1);
+  buildHotspots();
+};
+await loadLayout();
+if (models.length) {
+  const first = models.includes("exterior.glb") ? "exterior.glb" : models[0];
+  $("model").value = first;
+  await loadModel(first);
+} else {
+  $("loading").textContent = "No .glb models in the models folder (see tools/obj2glb.py).";
+}
+
+// for scripted views: window.view3d.look([x,y,z]) from the target
+window.view3d = { camera, controls, look(dir) {
+  const d = new THREE.Vector3(...dir).normalize().multiplyScalar(radius * 2.4);
+  camera.position.copy(controls.target).add(d); controls.update();
+} };
+
+// --- picking -----------------------------------------------------------
+const ray = new THREE.Raycaster();
+function tipText() {
+  if (!hovered) return;
+  const on = faultsOn().has(hovered.fault);
+  $("tip").textContent = `${LABELS[hovered.fault] || hovered.fault} (${on ? "broken" : "OK"}): click to ${on ? "repair" : "break"}`;
+}
+renderer.domElement.addEventListener("pointermove", e => {
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1,
+                                      -(e.clientY - r.top) / r.height * 2 + 1), camera);
+  const hit = ray.intersectObjects(hotspots.map(h => h.mesh))[0];
+  const tip = $("tip");
+  if (!hit) { hovered = null; tip.style.display = "none"; renderer.domElement.style.cursor = ""; return; }
+  const h = hotspots.find(h => h.mesh === hit.object);
+  hovered = h;
+  tipText();
+  tip.style.left = (e.clientX - r.left + 14) + "px";
+  tip.style.top = (e.clientY - r.top + 10) + "px";
+  tip.style.display = "block";
+  renderer.domElement.style.cursor = "pointer";
+});
+let down = null;
+renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !model) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1,
+                                      -(e.clientY - r.top) / r.height * 2 + 1), camera);
+  const hit = ray.intersectObjects(hotspots.map(h => h.mesh))[0];
+  if (hit && !$("place").checked) {
+    const h = hotspots.find(h => h.mesh === hit.object);
+    set("fault." + h.fault, faultsOn().has(h.fault) ? "off" : "on");
+    return;
+  }
+  if ($("place").checked) {
+    const p = ray.intersectObject(model, true)[0];
+    if (!p) return;
+    layout[modelName] = [...(layout[modelName] || []), { pos: p.point.toArray(), fault: $("placefault").value }];
+    buildHotspots();
+  }
+});
+
+// --- engine sound: synthesized from the simulator's state ---------------
+// One exhaust pulse per combustion (two per revolution), in firing order
+// 1-3-4-2: a misfiring cylinder leaves its beat out, a knocking combustion
+// (bad fuel under load) adds a short metallic ping, the starter whines.
+const ENGINE_WORKLET = `
+class Engine extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.p = { rpm: 0, load: 0, running: false, cranking: false, dead: [0, 0, 0, 0], knock: 0 };
+    this.rpm = 0; this.load = 0; this.phase = 0; this.beat = 0;
+    this.env = 0; this.ping = 0; this.pingPh = 0; this.res = [0, 0]; this.lp = 0;
+    this.whine = 0; this.seed = 22222; this.dc = [0, 0];
+    this.port.onmessage = e => Object.assign(this.p, e.data);
+  }
+  rand() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647 * 2 - 1; }
+  process(_, outputs) {
+    const out = outputs[0][0], sr = sampleRate, p = this.p;
+    const order = [0, 2, 3, 1]; // firing order 1-3-4-2
+    for (let i = 0; i < out.length; i++) {
+      // follow the polled values smoothly
+      const target = p.running || p.cranking ? p.rpm : 0;
+      this.rpm += (target - this.rpm) * 0.0004;
+      this.load += (p.load - this.load) * 0.0004;
+      const fire = this.rpm / 60 * 2; // combustions per second
+      this.phase += fire / sr;
+      if (this.phase >= 1) {
+        this.phase -= 1;
+        const cyl = order[this.beat++ % 4];
+        if (p.running && !p.dead[cyl]) {
+          this.env = 0.6 + 0.6 * this.load + 0.08 * this.rand();
+          if (p.knock && Math.random() < p.knock) { this.ping = 0.35; this.pingPh = 0; }
+        } else if (p.cranking) {
+          this.env = 0.15; // compression puffs
+        }
+      }
+      // exhaust: decaying noisy pulse through a resonance near 120 Hz
+      const x = this.env * (0.6 * this.rand() + 0.4);
+      this.env *= Math.exp(-1 / (sr * 0.006));
+      const f0 = 90 + this.rpm * 0.03, r = 0.97;
+      const w = 2 * Math.PI * f0 / sr;
+      const y = x * (1 - r) * 4 * Math.sin(w) + 2 * r * Math.cos(w) * this.res[0] - r * r * this.res[1];
+      this.res[1] = this.res[0]; this.res[0] = y;
+      // intake hiss with the throttle open
+      const hiss = this.rand() * 0.02 * this.load * Math.min(1, this.rpm / 3000);
+      // knock: a short ping around 6.5 kHz
+      this.pingPh += 2 * Math.PI * 6500 / sr;
+      const ping = this.ping * Math.sin(this.pingPh);
+      this.ping *= Math.exp(-1 / (sr * 0.004));
+      // starter motor whine
+      this.whine += 2 * Math.PI * (p.cranking ? 1400 : 0) / sr;
+      const starter = p.cranking ? 0.03 * Math.sin(this.whine) * (0.7 + 0.3 * Math.sin(this.whine / 40)) : 0;
+      this.lp += (y + hiss - this.lp) * 0.35;
+      // DC blocker, then a soft limit
+      const hp = this.lp - this.dc[0] + 0.995 * this.dc[1];
+      this.dc[0] = this.lp; this.dc[1] = hp;
+      out[i] = Math.tanh(hp * 1.6) * 0.5 + ping + starter;
+    }
+    return true;
+  }
+}
+registerProcessor("engine", Engine);`;
+let audio = null, engineNode = null;
+async function soundOn() {
+  audio = new AudioContext();
+  const url = URL.createObjectURL(new Blob([ENGINE_WORKLET], { type: "text/javascript" }));
+  await audio.audioWorklet.addModule(url);
+  engineNode = new AudioWorkletNode(audio, "engine");
+  const gain = audio.createGain(); gain.gain.value = 0.6;
+  engineNode.connect(gain).connect(audio.destination);
+}
+$("sound").onchange = async e => {
+  if (e.target.checked) { if (!audio) await soundOn(); else await audio.resume(); }
+  else if (audio) await audio.suspend();
+};
+function feedSound() {
+  if (!engineNode) return;
+  const f = faultsOn(), map = Number(st.map || 30);
+  const dead = [1, 2, 3, 4].map(c => f.has("misfire_" + c) ? 1 : 0);
+  const knocking = f.has("bad_fuel") && map > 55 && Number(st.rpm || 0) > 1200;
+  engineNode.port.postMessage({
+    rpm: Number(st.rpm || 0),
+    load: Math.max(0, Math.min(1, (map - 25) / 75)),
+    running: st.engine === "running",
+    cranking: st.engine === "cranking",
+    dead,
+    knock: knocking ? 0.25 : 0,
+  });
+}
+setInterval(feedSound, 100);
+// for scripted checks, like window.view3d
+window.engineSound = { get context() { return audio; }, get node() { return engineNode; } };
+
+// --- animation: the running engine shakes the car a little --------------
+const clock = new THREE.Clock();
+function frame() {
+  const t = clock.getElapsedTime();
+  if (model) {
+    const rpm = Number(st.rpm || 0), running = st.engine === "running" || st.engine === "cranking";
+    // firing frequency (two per rev) aliased down to something visible
+    const misfire = [...faultsOn()].some(f => f.startsWith("misfire"));
+    const amp = running ? radius * (misfire ? 0.004 : 0.0012) * (rpm < 1200 ? 1 : 0.5) : 0;
+    const f = running ? (misfire ? 4 : 14) : 0;
+    model.position.y = amp * Math.sin(t * f * Math.PI * 2);
+    model.rotation.z = amp * 0.6 / radius * Math.sin(t * f * 1.7 * Math.PI * 2);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>

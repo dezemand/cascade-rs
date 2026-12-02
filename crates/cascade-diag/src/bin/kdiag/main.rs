@@ -34,6 +34,8 @@
 //! replaces --port: the adapter does the fast init, framing and timing.
 //! --j2534-mock (any OS) runs the same message-level path against --sim or
 //! --sim-ecu. `kdiag j2534-list` shows installed drivers (Windows).
+//! --chipsoft PORT|auto (any OS) drives a CHIPSOFT J2534 Pro directly over
+//! its USB serial port (`/dev/cu.usbmodem…`), no vendor DLL; same J2534 path.
 //!
 //! CAN (OBD-II on ISO 15765-4 cars; the Tiburon GK itself has no CAN
 //! diagnostics): --can IFACE uses a Linux SocketCAN interface (`can0`,
@@ -291,6 +293,9 @@ fn open_link(o: &Opts) -> Result<Box<dyn Link>, String> {
     if let Some(dll) = &o.j2534 {
         return traced(open_j2534(dll)?);
     }
+    if let Some(port) = &o.chipsoft {
+        return traced(open_chipsoft(port)?);
+    }
     if o.j2534_mock {
         let inner = Opts {
             trace: None,
@@ -327,10 +332,29 @@ fn open_j2534(dll: &str) -> Result<Box<dyn Link>, String> {
 #[cfg(not(windows))]
 fn open_j2534(_dll: &str) -> Result<Box<dyn Link>, String> {
     Err(
-        "--j2534 needs Windows and the vendor's J2534 DLL; on macOS use --port \
-         (K-line mode) or --j2534-mock with --sim to rehearse"
+        "--j2534 needs Windows and the vendor's J2534 DLL; on macOS use \
+         --chipsoft PORT|auto for a CHIPSOFT J2534 Pro, --port (K-line mode), \
+         or --j2534-mock with --sim to rehearse"
             .into(),
     )
+}
+
+#[cfg(feature = "serial")]
+fn open_chipsoft(port: &str) -> Result<Box<dyn Link>, String> {
+    use cascade_j2534::PassThru;
+    let mut pt =
+        cascade_j2534::chipsoft::ChipsoftPassThru::open(port).map_err(|e| e.to_string())?;
+    eprintln!("adapter: {} ({:?})", pt.dev.info(), pt.dev.model());
+    match pt.battery_mv() {
+        Ok(mv) => eprintln!("adapter reads {:.1} V on pin 16", mv as f64 / 1000.0),
+        Err(e) => eprintln!("battery voltage not available: {e}"),
+    }
+    Ok(Box::new(J2534Link::new(pt)))
+}
+
+#[cfg(not(feature = "serial"))]
+fn open_chipsoft(_port: &str) -> Result<Box<dyn Link>, String> {
+    Err("--chipsoft needs kdiag built with the `serial` feature".into())
 }
 
 #[cfg(windows)]
@@ -554,6 +578,35 @@ fn dtc(o: &Opts) -> Result<(), String> {
         println!("{l}");
     }
     let _ = c.stop();
+    Ok(())
+}
+
+/// OBD-II readiness: which emission monitors have run since codes were
+/// cleared, and the check-engine lamp (`01 01`, engine over K-line).
+fn readiness(o: &Opts) -> Result<(), String> {
+    if o.system != System::Engine || o.can.is_some() {
+        return Err("readiness reads the engine ECU over K-line".into());
+    }
+    let mut c = connect(o)?;
+    let r = c
+        .request(&[0x01, 0x01])
+        .map_err(|e| format!("01 01: {e}"))?;
+    let _ = c.stop();
+    let d = cascade_diag::readiness::decode(&r)
+        .ok_or_else(|| format!("01 01: unexpected {}", hex(&r)))?;
+    println!(
+        "check-engine lamp: {}   emission codes: {}",
+        if d.mil { "ON" } else { "off" },
+        d.dtc_count
+    );
+    for m in d.monitors.iter().filter(|m| m.supported) {
+        println!(
+            "  {:26} {}",
+            m.name,
+            if m.complete { "complete" } else { "INCOMPLETE" }
+        );
+    }
+    println!("raw: {}", hex(&r));
     Ok(())
 }
 
@@ -968,6 +1021,7 @@ fn main() -> ExitCode {
         Cmd::Clear(o) => check(o, false).and_then(|o| clear(&o)),
         Cmd::Ident(o) => check(o, false).and_then(|o| ident(&o)),
         Cmd::Crash(o) => check(o, false).and_then(|o| crash(&o)),
+        Cmd::Readiness(o) => check(o, false).and_then(|o| readiness(&o)),
         Cmd::Elm(o) => check(o, false).and_then(|o| elm(&o)),
         Cmd::CanEcu(o) => check(o, true).and_then(|o| can_ecu(&o)),
         Cmd::J2534List => j2534_list(),
