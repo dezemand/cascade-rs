@@ -1,6 +1,6 @@
 //! A real K-line through a serial adapter (KKL cable, Chipsoft in K-line
-//! mode, ...), via the `serialport` crate. macOS arbitrary baud rates
-//! (10,400) go through the IOSSIOSPEED ioctl inside `serialport`.
+//! mode, ...), via the `serialport` crate. Arbitrary baud rates (10,400) go
+//! through `serialport`: the IOSSIOSPEED ioctl on macOS, termios2 on Linux.
 //!
 //! **Untested on hardware**: no adapter has been connected yet. To verify
 //! on one: 10,400 baud, BREAK on the line, and the echo (`kdiag selftest`).
@@ -116,21 +116,55 @@ impl SerialLine {
     }
 }
 
-/// Serial devices that could be an adapter: `/dev/cu.*`, without the
-/// Mac's built-in Bluetooth and debug ports.
+/// Serial devices that could be an adapter: on macOS `/dev/cu.*` without
+/// the Mac's built-in Bluetooth and debug ports, on Linux USB serial
+/// (`/dev/ttyUSB*`: FTDI, CH340, CP210x, PL2303) and USB CDC-ACM
+/// (`/dev/ttyACM*`) devices, not the board's own `/dev/ttyS*` ports.
 pub fn list_ports() -> Vec<String> {
-    serialport::available_ports()
+    let mut ports: Vec<String> = serialport::available_ports()
         .map(|v| {
             v.into_iter()
                 .map(|p| p.port_name)
-                .filter(|n| {
-                    n.starts_with("/dev/cu.")
-                        && !n.contains("Bluetooth")
-                        && !n.contains("debug-console")
-                })
+                .filter(|n| is_adapter_port(n))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    ports.sort();
+    ports.dedup();
+    ports
+}
+
+/// Whether a serial device name could be a diagnostic adapter.
+pub fn is_adapter_port(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("/dev/cu.") {
+        return !rest.contains("Bluetooth") && !rest.contains("debug-console");
+    }
+    name.starts_with("/dev/ttyUSB") || name.starts_with("/dev/ttyACM")
+}
+
+/// A port's short name for menus: `usbserial-A9VJ0ITB`, `ttyUSB0`.
+pub fn port_label(name: &str) -> &str {
+    name.strip_prefix("/dev/cu.")
+        .or_else(|| name.strip_prefix("/dev/"))
+        .unwrap_or(name)
+}
+
+/// How to lower a USB serial chip's latency timer, where we know how:
+/// Linux's FTDI driver takes it from sysfs (16 ms by default, 1 ms is fine).
+fn latency_hint(port: Option<&str>) -> String {
+    match port.and_then(|p| p.strip_prefix("/dev/")) {
+        Some(dev) if cfg!(target_os = "linux") && dev.starts_with("ttyUSB") => {
+            let f = format!("/sys/bus/usb-serial/devices/{dev}/latency_timer");
+            if std::path::Path::new(&f).exists() {
+                format!(
+                    " Lower the FTDI latency timer to 1 ms (until unplugged): echo 1 | sudo tee {f}"
+                )
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    }
 }
 
 /// Sleep with sub-millisecond accuracy: OS sleep, then spin the last 2 ms.
@@ -292,11 +326,7 @@ pub fn selftest(line: &mut SerialLine) -> Vec<Check> {
 
     // 1. baud rates
     match line.port.set_baud_rate(10_400) {
-        Ok(()) => out.push(check(
-            Status::Pass,
-            "10,400 baud",
-            "accepted by the driver (IOSSIOSPEED)",
-        )),
+        Ok(()) => out.push(check(Status::Pass, "10,400 baud", "accepted by the driver")),
         Err(e) => out.push(check(
             Status::Fail,
             "10,400 baud",
@@ -399,7 +429,11 @@ pub fn selftest(line: &mut SerialLine) -> Vec<Check> {
                     med.as_secs_f64() * 1e3,
                     min.as_secs_f64() * 1e3,
                     max.as_secs_f64() * 1e3
-                ),
+                ) + &if status == Status::Warn {
+                    latency_hint(line.port.name().as_deref())
+                } else {
+                    String::new()
+                },
             ));
         }
 
@@ -478,6 +512,26 @@ pub fn selftest(line: &mut SerialLine) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_ports_on_macos_and_linux() {
+        for p in ["/dev/cu.usbserial-A9VJ0ITB", "/dev/ttyUSB0", "/dev/ttyACM1"] {
+            assert!(is_adapter_port(p), "{p}");
+        }
+        for p in [
+            "/dev/cu.Bluetooth-Incoming-Port",
+            "/dev/cu.debug-console",
+            "/dev/tty.usbserial-A9VJ0ITB",
+            "/dev/ttyS0",
+        ] {
+            assert!(!is_adapter_port(p), "{p}");
+        }
+        assert_eq!(
+            port_label("/dev/cu.usbserial-A9VJ0ITB"),
+            "usbserial-A9VJ0ITB"
+        );
+        assert_eq!(port_label("/dev/ttyUSB0"), "ttyUSB0");
+    }
 
     /// A pseudo-terminal pair stands in for the adapter: no baud rates or
     /// BREAK, but real reads, writes and timeouts through the same code.

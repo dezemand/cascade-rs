@@ -1075,7 +1075,7 @@ impl CascadeView {
             div().flex().flex_col().gap(px(2.)),
             |d, (i, port)| {
                 let selected = self.draft_port.as_deref() == Some(port.as_str());
-                let name = port.trim_start_matches("/dev/cu.").to_string();
+                let name = cascade_diag::serial::port_label(port).to_string();
                 let path = port.clone();
                 d.child(
                     ui::radio(p, ("port", i), name, None, selected).on_click(cx.listener(
@@ -1209,7 +1209,7 @@ impl CascadeView {
             .enumerate()
             .fold(ui::segmented(p), |d, (i, port)| {
                 let label = port.as_deref().map_or("Simulator".to_string(), |port| {
-                    port.trim_start_matches("/dev/cu.").to_string()
+                    cascade_diag::serial::port_label(port).to_string()
                 });
                 let selected = self.live_port == port;
                 d.child(
