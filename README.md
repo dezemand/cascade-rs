@@ -18,6 +18,156 @@ engine, ABS and traction control data.
 > emulated ECUs. **Nothing has been tested on a real car or a real adapter
 > yet.** Protocol facts are marked as emulator-derived until confirmed.
 
+## Getting started: the Hi-Scan on your screen
+
+These steps get you the emulated Hi-Scan handheld in a window. Each one is
+copy and paste. They were checked on Linux (Ubuntu) and macOS. Windows
+should work the same way but has not been tested yet.
+
+### 1. Install the tools
+
+You need **Rust** (the programming language this is written in) and
+**git**. You use them only to build the program; you don't need to know
+Rust.
+
+- **Linux (Ubuntu, Debian, Mint).** Open a terminal and install git, a C
+  compiler and the libraries the window needs:
+
+  ```sh
+  sudo apt install git curl build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev libasound2-dev
+  ```
+
+  Then install Rust (press Enter to accept the defaults, then close and
+  reopen the terminal):
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **macOS.** Install Apple's command-line tools (they include git), then
+  Rust (press Enter to accept the defaults, then close and reopen the
+  terminal):
+
+  ```sh
+  xcode-select --install
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Windows (untested).** Install [git](https://git-scm.com/download/win)
+  and Rust with `rustup-init.exe` from <https://rustup.rs> (it offers to
+  install the Visual Studio C++ tools it needs; say yes).
+
+To check that it worked, `cargo --version` should print a version number.
+
+### 2. Download cascade-rs
+
+```sh
+git clone https://github.com/dezemand/cascade-rs
+cd cascade-rs
+```
+
+All later commands are run from this `cascade-rs` folder.
+
+### 3. Get the Hi-Scan software (ROM files)
+
+The emulator runs the Hi-Scan's original software, which is not included
+in this repository (see [You need your own software](#you-need-your-own-software)).
+The original CASCADE project has the packs in its
+[`roms` folder](https://github.com/uli/cascade/tree/master/roms). Download
+these two files there (open each file, then use the download button, "Download
+raw file", at the top right):
+
+| File | What it is | Needed? |
+|---|---|---|
+| `S-System 09-07-2007.his.dat` | The Hyundai Hi-Scan software: menus, vehicles, diagnosis | **Yes** |
+| `i-info 09-01-04.his.dat` | The troubleshooting pack: repair flowcharts behind DTC → HELP → FLOW | Optional |
+
+Put them into the `roms` folder inside `cascade-rs` (create it if it is not
+there). The other files in that folder are not needed: the `C1_…` packs are
+for the Carman Scan (they stop at a licence screen), `R4-Repro` and
+`R-Repro Pack` are module reprogramming packs, and `KP640USA.DAT` does not
+start in this emulator.
+
+### 4. Build and start it
+
+**Linux and Windows:**
+
+```sh
+cargo build --release -p cascade-gui
+```
+
+```sh
+target/release/cascade-gui
+```
+
+(On Windows: `target\release\cascade-gui.exe`.)
+
+**macOS:** this makes a normal Mac app, `target/Cascade.app`:
+
+```sh
+tools/bundle-gui.sh
+open target/Cascade.app
+```
+
+The first build downloads and compiles a lot of code and takes several
+minutes; later builds are quick.
+
+### 5. First start
+
+The setup screen asks for three files:
+
+- **Hi-Scan Pack**: click *Choose…* and pick `roms/S-System 09-07-2007.his.dat`.
+- **Troubleshooting Pack** (optional): `roms/i-info 09-01-04.his.dat`.
+- **Engine ECU Dump** (optional): only to run a real engine ECU's code;
+  leave it empty.
+
+Click **Power On**. The choices are remembered for next time (in
+`~/.config/cascade-rs` on Linux, `~/Library/Application Support/cascade-rs`
+on macOS, `%APPDATA%\cascade-rs` on Windows). You can also skip the setup
+screen by giving the files on the command line:
+
+```sh
+target/release/cascade-gui "roms/S-System 09-07-2007.his.dat" --exrom "roms/i-info 09-01-04.his.dat"
+```
+
+Click the buttons on the handset, or use the keyboard:
+
+| Keyboard | Hi-Scan key |
+|---|---|
+| Arrow keys | Arrows |
+| Enter | ENTER |
+| Esc | ESC |
+| Backspace | UNDO |
+| 0–9 | Digits |
+| F1–F6 | F1–F6 |
+| Y / N / H | YES / NO / HELP |
+| B | Backlight |
+
+To see a Tiburon's engine data: **01. HYUNDAI VEHICLE DIAGNOSIS** →
+**TIBURON** → **ENGINE L4** → **2003** → **02. CURRENT DATA**. Without a
+car, pick what answers on the diagnostic line in the side panel's
+**Connection** tab: *Built-in engine model* gives plausible warm-idle
+values. *Car, via adapter* talks to a real car through a K-line cable; read
+[Safety](#safety) first.
+
+The handheld's own settings are saved next to the pack, as
+`S-System 09-07-2007.his.dat.eep`. Add `--no-eeprom` to the command line to
+not save them.
+
+### If something goes wrong
+
+- **`rust-lld: error: unable to find library -lxkbcommon-x11`** (or another
+  `-l…` library) on Linux: a library from step 1 is missing. Run the
+  `sudo apt install …` line from step 1 again, then build again.
+- **`cargo: command not found`**: close and reopen the terminal after
+  installing Rust, or run `source ~/.cargo/env`.
+- **The screen stays blank or shows an error**: check that you picked
+  `S-System 09-07-2007.his.dat` as the Hi-Scan Pack, not one of the other
+  files.
+
+The command-line tools (`cascade`, `kdiag`, `ecusim`) are described in
+[Building](#building) and [Quick start](#quick-start) below.
+
 ## What is in here
 
 | Crate | What it is |
@@ -47,6 +197,13 @@ software pack (the Hyundai pack was used here, `HP 701 USA`, part
 `09910-61000`); ECU emulation needs an ECU dump. Keep them outside the
 repository (`roms/` is git-ignored).
 
+The original CASCADE repository publishes Hi-Scan packs in its
+[`roms` folder](https://github.com/uli/cascade/tree/master/roms); the
+Hyundai one there is `S-System 09-07-2007.his.dat`, and the troubleshooting
+pack is `i-info 09-01-04.his.dat`. The examples below call them
+`roms/hyundai.his.dat` and `roms/i-info.his.dat`: use your own file names,
+in quotes when they contain spaces.
+
 ## Building
 
 Rust stable (1.88 or later), no other system dependencies for the core
@@ -71,9 +228,19 @@ open target/Cascade.app                  # setup screen: pick the pack
 open target/Cascade.app --args path/to/hyundai.his.dat   # or skip it
 ```
 
+On Linux (and Windows), build and run the binary directly; the Linux
+build needs the X11/Wayland development libraries listed in
+[Getting started](#1-install-the-tools):
+
+```sh
+cargo build --release -p cascade-gui -p ecusim-gui
+target/release/cascade-gui path/to/hyundai.his.dat
+```
+
 Started without a pack, the GUI asks for it (and the optional
 troubleshooting pack and engine ECU dump) and remembers the choices in
-`~/Library/Application Support/cascade-rs/`.
+`~/Library/Application Support/cascade-rs/` (macOS), `~/.config/cascade-rs/`
+(Linux) or `%APPDATA%\cascade-rs\` (Windows).
 
 ## Quick start
 
