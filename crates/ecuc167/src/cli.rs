@@ -88,6 +88,8 @@ pub struct RunOpts {
     pub wheels: Vec<cpu::Wheel>,
     pub compares: bool,
     pub rpm_at: Vec<(f64, f64)>,
+    pub misfire_at: Vec<(f64, usize, f64)>,
+    pub adc_noise: Vec<(usize, u16, u16)>,
     pub p2_in: Option<u16>,
     pub cmp_wr: bool,
     pub ssc_trace: bool,
@@ -171,6 +173,14 @@ pub struct RunArgs {
     /// Change the first wheel's speed at that time; repeatable
     #[arg(long, value_name = "MS=RPM", value_parser = parse_rpm_at, help_heading = "Inputs")]
     pub rpm_at: Vec<(f64, f64)>,
+    /// From that time, slow the first wheel by FRACTION across quarter Q
+    /// (0-3) of its 720° cycle, as a misfiring cylinder does; repeatable
+    #[arg(long, value_name = "MS:Q=FRACTION", value_parser = parse_misfire_at, help_heading = "Inputs")]
+    pub misfire_at: Vec<(f64, usize, f64)>,
+    /// An ADC input that reads as noise: LEVEL ± SPREAD (hex), a fresh
+    /// sample per conversion (channel 15 is the knock integrator); repeatable
+    #[arg(long, value_name = "CH=LEVEL:SPREAD", value_parser = parse_adc_noise, help_heading = "Inputs")]
+    pub adc_noise: Vec<(usize, u16, u16)>,
     /// Levels of undriven P2 input pins (default 0)
     #[arg(long, value_name = "HEX", value_parser = hexnum16, help_heading = "Inputs")]
     pub p2_in: Option<u16>,
@@ -278,6 +288,26 @@ fn parse_ram_out(a: &str) -> Result<(String, u32, u32), String> {
     Ok((f.to_string(), hexnum(addr)?, hexnum(len)?))
 }
 
+fn parse_adc_noise(s: &str) -> Result<(usize, u16, u16), String> {
+    let (ch, r) = s.split_once('=').ok_or("want CH=LEVEL:SPREAD")?;
+    let (l, sp) = r.split_once(':').ok_or("want CH=LEVEL:SPREAD")?;
+    Ok((
+        ch.parse::<usize>().map_err(|e| format!("{ch}: {e}"))? & 15,
+        hexnum(l)? as u16,
+        hexnum(sp)? as u16,
+    ))
+}
+
+fn parse_misfire_at(a: &str) -> Result<(f64, usize, f64), String> {
+    let (t, r) = a.split_once(':').ok_or("want MS:Q=FRACTION")?;
+    let (q, f) = r.split_once('=').ok_or("want MS:Q=FRACTION")?;
+    let q: usize = q.parse().map_err(|e| format!("{q}: {e}"))?;
+    if q > 3 {
+        return Err("quarter is 0-3".into());
+    }
+    Ok((float(t)?, q, float(f)?))
+}
+
 fn parse_rpm_at(a: &str) -> Result<(f64, f64), String> {
     let (t, r) = a.split_once('=').ok_or("want MS=RPM")?;
     Ok((float(t)?, float(r)?))
@@ -351,6 +381,8 @@ pub fn parse_run(a: RunArgs, m: &ArgMatches) -> Result<RunOpts, String> {
         wheels,
         compares: a.compares,
         rpm_at: a.rpm_at,
+        misfire_at: a.misfire_at,
+        adc_noise: a.adc_noise,
         p2_in: a.p2_in,
         cmp_wr: a.cmp_wr,
         ssc_trace: a.ssc_trace,

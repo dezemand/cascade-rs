@@ -6,12 +6,19 @@ authors.workspace = true
 publish.workspace = true
 repository.workspace = true
 license-file.workspace = true
-description = "Minimal SAE J2534 PassThru access for ISO 14230 (K-line): a platform-neutral trait, and on Windows a vendor-DLL backend"
+description = "Minimal SAE J2534 PassThru access for ISO 14230 (K-line): a platform-neutral trait, a vendor-DLL backend on Windows, and a CHIPSOFT backend on any OS"
 
 # Not `workspace = true`: the Windows DLL backend needs `unsafe` (FFI), which
 # the workspace forbids. Only `src/dll.rs` uses it; the rest denies it.
 [lints.clippy]
 all = "warn"
+
+[features]
+# CHIPSOFT J2534 adapters over their USB serial port, without the vendor DLL
+chipsoft = ["dep:chipsoft-j2534"]
+
+[dependencies]
+chipsoft-j2534 = { version = "0.1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"

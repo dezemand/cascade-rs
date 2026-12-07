@@ -91,8 +91,9 @@ impl Panel {
     fn new(socket: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // name, label, unit, min, max, step, default, decimals
         #[allow(clippy::type_complexity)]
-        let specs: [(&str, &str, &str, f32, f32, f32, f32, usize); 6] = [
+        let specs: [(&str, &str, &str, f32, f32, f32, f32, usize); 7] = [
             ("throttle", "Throttle", "%", 0., 100., 1., 0., 0),
+            ("brake", "Brake", "%", 0., 100., 1., 0., 0),
             ("coolant", "Coolant", "°C", -15., 130., 1., 20., 0),
             ("intake", "Intake air", "°C", -15., 80., 1., 20., 0),
             ("battery", "Battery (rest)", "V", 9., 15., 0.1, 12.6, 1),
@@ -594,6 +595,11 @@ impl Panel {
                     .child(self.reading("Front O2", self.get("o2_front").into(), "mV"))
                     .when(lambda, |d| {
                         d.child(self.reading("Mixture λ", self.get("lambda").into(), ""))
+                            .child(self.reading(
+                                "Spark advance",
+                                self.get("advance").into(),
+                                "° BTDC",
+                            ))
                     })
                     .child(self.reading("ECU coolant", ecu("ecu_coolant"), "°C"))
                     .child(self.reading("ECU road speed", ecu("ecu_speed"), "km/h")),
@@ -603,7 +609,7 @@ impl Panel {
     /// The driver's and the environment's inputs, one row each.
     fn controls_form(&self, cx: &mut Context<Self>) -> Div {
         let p = pal();
-        self.controls.iter().fold(
+        let form = self.controls.iter().fold(
             div()
                 .flex()
                 .flex_col()
@@ -611,6 +617,8 @@ impl Panel {
                 .child(ui::header(p, "Controls")),
             |d, c| {
                 let v = c.state.read(cx).value().start();
+                // with the gearbox the road speed comes from the car
+                let driven = c.name == "speed" && self.get("model") == "closed";
                 let unused = c.name == "speed" && self.get("speed_input") == "none";
                 d.child(
                     div()
@@ -626,7 +634,11 @@ impl Panel {
                                 .text_color(rgb(if unused { p.tertiary } else { p.label }))
                                 .child(c.label),
                         )
-                        .child(div().flex_1().child(Slider::new(&c.state).disabled(unused)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Slider::new(&c.state).disabled(unused || driven)),
+                        )
                         .child(
                             div()
                                 .w(px(80.))
@@ -636,12 +648,64 @@ impl Panel {
                                 .text_color(rgb(p.secondary))
                                 .child(if unused {
                                     "not read".to_string()
+                                } else if driven {
+                                    format!("{} km/h (gearbox)", self.get("speed"))
                                 } else {
                                     format!("{:.*} {}", c.decimals, v, c.unit)
                                 }),
                         ),
                 )
             },
+        );
+        if self.get("model") != "closed" {
+            return form;
+        }
+        // gear lever (the clutch is automatic)
+        let gear = self.get("gear").to_string();
+        let lever = ["n", "1", "2", "3", "4", "5"]
+            .into_iter()
+            .fold(ui::segmented(p), |d, g| {
+                d.child(
+                    ui::segment(
+                        p,
+                        SharedString::from(format!("gear-{g}")),
+                        g.to_uppercase(),
+                        gear == g,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.set("gear", g);
+                        cx.notify();
+                    })),
+                )
+            });
+        let clutch = if self.get("clutch") == "locked" {
+            "clutch in"
+        } else {
+            "clutch slipping"
+        };
+        form.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.))
+                .h(px(32.))
+                .child(
+                    div()
+                        .w(px(110.))
+                        .text_size(px(ui::BODY))
+                        .text_color(rgb(p.label))
+                        .child("Gear"),
+                )
+                .child(div().flex_1().child(lever))
+                .child(
+                    div()
+                        .w(px(80.))
+                        .text_right()
+                        .text_size(px(ui::BODY))
+                        .text_color(rgb(p.secondary))
+                        .child(clutch),
+                ),
         )
     }
 

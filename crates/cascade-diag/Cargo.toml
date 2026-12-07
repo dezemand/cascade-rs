@@ -28,7 +28,7 @@ workspace = true
 
 [features]
 default = ["serial"]
-serial = ["dep:serialport"]
+serial = ["dep:serialport", "cascade-j2534/chipsoft"]
 
 [dev-dependencies]
 cascade-core.workspace = true

@@ -1,0 +1,16 @@
+# A short drive with the GK 2.0 2003 dump (closed-loop engine): pull away,
+# up through the gears to about 90 km/h, coast, brake to a stop.
+0    coolant 88
+0    ignition on
+2    starter on
+3    starter off
+10   gear 1
+10   throttle 40
+13   gear 2
+17   gear 3
+22   gear 4
+28   gear 5
+38   throttle 0
+45   brake 40
+55   gear n
+55   brake 0

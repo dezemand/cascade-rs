@@ -16,6 +16,7 @@ pub mod j2534;
 pub mod kline_iface;
 pub mod kwp;
 pub mod line;
+pub mod readiness;
 #[cfg(all(feature = "serial", unix))]
 pub mod serial;
 pub mod sim;
